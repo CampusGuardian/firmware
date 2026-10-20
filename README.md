@@ -1,1 +1,42 @@
-# firmware
+# Campus Guardian Firmware
+
+PlatformIO firmware workspace for the Campus Guardian Master and sensor nodes.
+
+## Targets
+
+- `master_esp32`: ESP32 DevKit V1 gateway (ESP-NOW + Wi-Fi/MQTT foundation)
+- `generic_esp32`: ESP32 DevKit V1 generic node target
+- `generic_esp8266`: ESP8266 NodeMCU generic node target
+
+
+## Requirements
+
+- VS Code
+- PlatformIO IDE extension (recommended), or PlatformIO Core CLI
+- USB data cables and the correct USB/UART driver for each board
+
+PlatformIO installs the target platforms and declared libraries on the first build. ESP-NOW uses the ESP platform's native SDK APIs and does not require a separate library.
+
+## First commands
+
+```sh
+pio project config
+pio run -e master_esp32
+pio run -e generic_esp32
+pio run -e generic_esp8266
+```
+
+Upload (replace the port as appropriate):
+
+```sh
+pio run -e generic_esp8266 -t upload --upload-port COM5
+pio device monitor --port COM5 --baud 115200
+```
+
+On macOS/Linux, the port is commonly `/dev/ttyUSB0` or `/dev/ttyACM0`.
+
+## Important implementation boundary
+
+This is the initial compiling-oriented scaffold, not a finished field firmware release. Sensor pin assignments and sensor models must be confirmed against the approved BOM and wiring plan before enabling physical drivers. Wi-Fi credentials, MQTT broker settings, ESP-NOW pairing/security, node identity provisioning, and the final shared discovery/configuration protocol are deliberately not hard-coded yet.
+
+Do not commit credentials. Put local secrets in an ignored `include/secrets.h` or use PlatformIO build flags / CI secrets.
