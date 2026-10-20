@@ -3,6 +3,7 @@
 
 void nodeTransportBegin();
 void nodeTransportLoop();
+
 void setup()
 {
     Serial.begin(cg::kSerialBaud);
