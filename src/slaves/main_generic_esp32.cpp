@@ -1,5 +1,5 @@
 #include <Arduino.h>
-#include "../../include/cg/config.h"
+#include "cg/config.h"
 
 void nodeTransportBegin();
 void nodeTransportLoop();

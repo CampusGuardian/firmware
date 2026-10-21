@@ -1,14 +1,18 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include "cg/config.h"
 
-namespace cg
+namespace Telemetry
 {
     struct TelemetryIdentity
     {
         const char *deviceId;
         const char *masterId;
         const char *nodeType;
+        const char *siteId;
+        const char *buildingId;
+        const char *floorId;
         const char *locationId;
     };
 
@@ -17,15 +21,15 @@ namespace cg
                                      uint32_t sequence,
                                      uint32_t uptimeMs)
     {
-        doc["schemaVersion"] = 1;
+        doc["schemaVersion"] = Config::SCHEMA_VERSION;
         doc["deviceId"] = id.deviceId;
         doc["masterId"] = id.masterId;
         doc["nodeType"] = id.nodeType;
-        doc["siteId"] = "CAMPUS01";
-        doc["buildingId"] = "BUILDING01";
-        doc["floorId"] = "FLOOR01";
+        doc["siteId"] = id.siteId;
+        doc["buildingId"] = id.buildingId;
+        doc["floorId"] = id.floorId;
         doc["locationId"] = id.locationId;
-        doc["firmwareVersion"] = "0.1.0";
+        doc["firmwareVersion"] = Config::FIRMWARE_VERSION;
         doc["sequence"] = sequence;
         doc["uptimeMs"] = uptimeMs;
         doc["readings"].to<JsonObject>();
