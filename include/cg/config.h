@@ -9,10 +9,10 @@ namespace Config
     constexpr char FIRMWARE_VERSION[] = "0.2.0";
     constexpr char OTA_MASTER_NAME[] = "CG-OTA-MASTER";
     constexpr char OTA_NODE_NAME[] = "CG-OTA-NODE";
-    constexpr char OTA_PASSWORD[] = "1818";
+    constexpr char OTA_PASSWORD[] = "18181818";
     constexpr char WIFI_PORTAL_MASTER[] = "CG-Master-Setup";
     constexpr char WIFI_PORTAL_NODE[] = "CG-Node-Setup";
-    constexpr char WIFI_PASSWORD[] = "1818";
+    constexpr char WIFI_PASSWORD[] = "18181818";
     constexpr uint32_t WIFI_PORTAL_TIMEOUT_SECONDS = 180;
     constexpr uint32_t ESPNOW_SEND_INTERVAL_MS = 5000;
     constexpr uint32_t SERIAL_BAUD_RATE = 115200;
