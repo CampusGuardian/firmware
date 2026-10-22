@@ -6,7 +6,7 @@ void nodeTransportLoop();
 
 void setup()
 {
-    Serial.begin(cg::kSerialBaud);
+    Serial.begin(Config::SERIAL_BAUD_RATE);
     delay(200);
     Serial.println("[INFO]: Campus Guardian Generic ESP32 Node Booting...");
     Serial.println("[INFO]: Uncommissioned until Enrollment and Identity Protocol is Implemented!");
