@@ -1,18 +1,16 @@
-#include <WiFi.h>
+
 #include <Arduino.h>
+#include <WiFi.h>
+
 #include "cg/config.h"
 #include "cg/logger.h"
-#include "cg/espnow_protocol.h"
 
+// Master ESP-NOW interface
 void masterEspNowBegin();
-void masterEspNowLoop();
-bool masterEspNowPeekPacket(CGProtocol::Packet &packet);
-void masterEspNowConsumePacket();
 
+// Master Wi-Fi / MQTT / OTA interface
 void masterMqttBegin();
 void masterMqttLoop();
-bool masterMqttIsConnected();
-bool masterMqttPublishTelemetry(const CGProtocol::Packet &packet);
 
 void setup()
 {
@@ -26,23 +24,32 @@ void setup()
     }
 
     Logger::begin();
+
     Logger::info("BOOT", "Campus Guardian Master starting");
+
     Logger::infof(
         "CONFIG",
         "firmwareVersion=%s schemaVersion=%u",
         Config::FIRMWARE_VERSION,
-        static_cast<unsigned>(Config::SCHEMA_VERSION));
+        static_cast<unsigned>(Config::SCHEMA_VERSION)
+    );
 
-    // Connect Wi-Fi first, then initialize ESP-NOW.
+    // 1. Initialize Wi-Fi first.
+    //    This also configures OTA and MQTT in the current firmware.
     masterMqttBegin();
+
+    // 2. Initialize ESP-NOW after Wi-Fi connects.
+    //    Discovery will use the Wi-Fi AP's current channel.
     masterEspNowBegin();
+
+    Logger::info("BOOT", "Master initialization sequence completed");
 }
 
 void loop()
 {
-
     static uint32_t lastChannelCheck = 0;
 
+    // Report Wi-Fi status and channel every five seconds.
     if (millis() - lastChannelCheck >= 5000)
     {
         lastChannelCheck = millis();
@@ -51,36 +58,13 @@ void loop()
             "DIAG",
             "WiFi status=%d channel=%d",
             static_cast<int>(WiFi.status()),
-            WiFi.channel());
+            WiFi.channel()
+        );
     }
 
-    masterEspNowLoop();
+    // Process OTA and MQTT service tasks.
     masterMqttLoop();
 
-    // Publish queued packets only while MQTT is connected.
-    if (masterMqttIsConnected())
-    {
-        CGProtocol::Packet packet;
-
-        if (masterEspNowPeekPacket(packet))
-        {
-            Logger::infof(
-                "DIAG",
-                "Queue packet available: node=%s seq=%lu",
-                packet.deviceId,
-                static_cast<unsigned long>(packet.sequence));
-
-            if (masterMqttPublishTelemetry(packet))
-            {
-                Logger::info("DIAG", "Publish succeeded; consuming packet");
-                masterEspNowConsumePacket();
-            }
-            else
-            {
-                Logger::warn("DIAG", "Publish failed; retaining packet");
-            }
-        }
-    }
-
-    delay(10);
+    // Keep the main loop responsive.
+    delay(5);
 }

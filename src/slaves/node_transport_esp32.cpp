@@ -29,7 +29,7 @@ bool addPeer(const uint8_t *mac) {
     if (esp_now_is_peer_exist(mac)) return true;
     esp_now_peer_info_t peer{};
     memcpy(peer.peer_addr, mac, 6);
-    peer.channel = 0; peer.ifidx = WIFI_IF_STA; peer.encrypt = false;
+    peer.channel = Config::ESPNOW_CHANNEL; peer.ifidx = WIFI_IF_STA; peer.encrypt = false;
     return esp_now_add_peer(&peer) == ESP_OK;
 }
 
@@ -65,30 +65,62 @@ void sendHello() {
 }
 
 void nodeTransportBegin() {
+    // ESP-NOW uses the STA radio, but the node does not need to associate with
+    // the router during normal operation. A dedicated maintenance build can
+    // enable Wi-Fi + ArduinoOTA through Config::NODE_OTA_MODE.
     WiFi.mode(WIFI_STA);
-    WiFiManager manager;
-    manager.setConfigPortalTimeout(Config::WIFI_PORTAL_TIMEOUT_SECONDS);
-    manager.setConnectTimeout(20);
-    if (!manager.autoConnect(Config::WIFI_PORTAL_NODE)) {
-        Serial.println("[ERROR]: Wi-Fi provisioning failed; restarting"); delay(3000); ESP.restart(); return;
+    WiFi.setSleep(false);
+
+    if (Config::NODE_OTA_MODE) {
+        WiFiManager manager;
+        manager.setConfigPortalTimeout(Config::WIFI_PORTAL_TIMEOUT_SECONDS);
+        manager.setConnectTimeout(20);
+        if (!manager.autoConnect(Config::WIFI_PORTAL_NODE)) {
+            Serial.println("[ERROR]: OTA-mode Wi-Fi provisioning failed; ESP-NOW will not start");
+            return;
+        }
+
+        if (String(Config::OTA_PASSWORD) == "CHANGE_ME_CG_OTA_PASSWORD") {
+            Serial.println("[ERROR]: OTA mode requires a unique strong OTA_PASSWORD; refusing to start OTA");
+            return;
+        }
+        makeDeviceId();
+        ArduinoOTA.setHostname(deviceId);
+        ArduinoOTA.setPassword(Config::OTA_PASSWORD);
+        ArduinoOTA.begin();
+        otaReady = true;
+        Serial.printf("[INFO]: OTA maintenance mode connected; IP=%s channel=%u\n",
+            WiFi.localIP().toString().c_str(), WiFi.channel());
+    } else {
+        // The AP/router channel must be fixed to this same channel for ESP-NOW.
+        // Wi-Fi remains in STA radio mode but is not associated with any AP.
+        WiFi.disconnect(false, false);
+        const esp_err_t channelResult = esp_wifi_set_channel(
+            Config::ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
+        if (channelResult != ESP_OK) {
+            Serial.printf("[ERROR]: Could not set ESP-NOW channel %u (err=%d)\n",
+                Config::ESPNOW_CHANNEL, static_cast<int>(channelResult));
+            return;
+        }
+        makeDeviceId();
+        Serial.printf("[INFO]: Normal node mode; Wi-Fi association disabled; ESP-NOW channel=%u\n",
+            Config::ESPNOW_CHANNEL);
     }
-    makeDeviceId();
-    if (String(Config::OTA_PASSWORD) != "CHANGE_ME_CG_OTA_PASSWORD") {
-        ArduinoOTA.setHostname(deviceId); ArduinoOTA.setPassword(Config::OTA_PASSWORD); ArduinoOTA.begin(); otaReady = true;
-    } else Serial.println("[WARN]: OTA disabled; configure a unique strong password first");
 
     if (esp_now_init() != ESP_OK) { Serial.println("[ERROR]: ESP-NOW init failed"); return; }
     esp_now_register_send_cb(onDataSent);
     if (esp_now_register_recv_cb(onDataReceived) != ESP_OK) { Serial.println("[ERROR]: ESP-NOW RX callback registration failed"); return; }
     esp_now_peer_info_t broadcastPeer{};
     memcpy(broadcastPeer.peer_addr, CGProtocol::kBroadcastMac, 6);
-    broadcastPeer.channel = 0; broadcastPeer.ifidx = WIFI_IF_STA; broadcastPeer.encrypt = false;
+    broadcastPeer.channel = Config::ESPNOW_CHANNEL;
+    broadcastPeer.ifidx = WIFI_IF_STA;
+    broadcastPeer.encrypt = false;
     if (!esp_now_is_peer_exist(CGProtocol::kBroadcastMac) && esp_now_add_peer(&broadcastPeer) != ESP_OK) {
         Serial.println("[ERROR]: Failed to add broadcast peer"); return;
     }
     transportReady = true;
-    Serial.printf("[INFO]: ESP32 node=%s IP=%s channel=%u; discovery starting\n",
-        deviceId, WiFi.localIP().toString().c_str(), WiFi.channel());
+    Serial.printf("[INFO]: ESP32 node=%s channel=%u; discovery starting\n",
+        deviceId, Config::ESPNOW_CHANNEL);
     sendHello();
 }
 

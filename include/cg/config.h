@@ -13,6 +13,9 @@ namespace Config
     constexpr char WIFI_PORTAL_MASTER[] = "CG-Master-Setup";
     constexpr char WIFI_PORTAL_NODE[] = "CG-Node-Setup";
     constexpr char WIFI_PASSWORD[] = "18181818";
+    constexpr bool NODE_OTA_MODE = false;
+    // Must match the 2.4 GHz Wi-Fi channel used by the Master/AP during normal ESP-NOW operation.
+    constexpr uint8_t ESPNOW_CHANNEL = 7;
     constexpr uint32_t WIFI_PORTAL_TIMEOUT_SECONDS = 180;
     constexpr uint32_t ESPNOW_SEND_INTERVAL_MS = 5000;
     constexpr uint32_t SERIAL_BAUD_RATE = 115200;
