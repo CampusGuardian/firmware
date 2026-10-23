@@ -90,7 +90,7 @@ static void onDataReceived(
 
     g_lastAckSequence = packet->sequence;
     g_totalAcked++;
-    
+
     Serial.printf(
         "[ESPNOW] ACK RECEIVED | sequence=%lu | Master MAC=%02X:%02X:%02X:%02X:%02X:%02X\n",
         static_cast<unsigned long>(packet->sequence),

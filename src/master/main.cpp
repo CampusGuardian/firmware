@@ -1,4 +1,4 @@
-
+#include <WiFi.h>
 #include <Arduino.h>
 #include "cg/config.h"
 #include "cg/logger.h"
@@ -53,7 +53,7 @@ void loop()
             static_cast<int>(WiFi.status()),
             WiFi.channel());
     }
-    
+
     masterEspNowLoop();
     masterMqttLoop();
 

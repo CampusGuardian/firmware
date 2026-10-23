@@ -275,7 +275,7 @@ void masterEspNowLoop()
             request.mac,
             sizeof(request.mac));
 
-        peerInfo.channel = 0;
+        peerInfo.channel = 5;
         peerInfo.encrypt = false;
 
         esp_err_t peerResult = esp_now_add_peer(&peerInfo);
