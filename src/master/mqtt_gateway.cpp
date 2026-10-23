@@ -3,6 +3,8 @@
 #include <WiFiManager.h>
 #include <ArduinoOTA.h>
 #include <PubSubClient.h>
+#include <ArduinoJson.h>
+#include "cg/espnow_protocol.h"
 #include "cg/config.h"
 #include "cg/logger.h"
 
@@ -16,29 +18,6 @@ static bool networkReady = false;
 static bool otaReady = false;
 
 static bool mqttTestPublished = false;
-
-static void publishMqttTestMessage()
-{
-    if (mqttTestPublished || !mqttClient.connected())
-        return;
-
-    const char *topic = "cg/test/master/connectivity";
-
-    const char *payload =
-        "{\"deviceId\":\"CG-MASTER-TEST\","
-        "\"status\":\"online\","
-        "\"message\":\"Campus Guardian MQTT test\"}";
-
-    if (mqttClient.publish(topic, payload, false))
-    {
-        mqttTestPublished = true;
-        Logger::info("MQTT", "Test message published successfully");
-    }
-    else
-    {
-        Logger::error("MQTT", "Test message publish failed");
-    }
-}
 
 static bool mqttConfigured()
 {
@@ -119,7 +98,6 @@ void masterMqttLoop()
         if (mqttClient.connect(clientId))
         {
             Logger::info("MQTT", "Broker connection successful");
-            publishMqttTestMessage();
         }
         else
         {
@@ -132,4 +110,60 @@ void masterMqttLoop()
 
     if (mqttClient.connected())
         mqttClient.loop();
+}
+
+bool masterMqttIsConnected()
+{
+    return networkReady && mqttClient.connected();
+}
+
+bool masterMqttPublishTelemetry(const CGProtocol::Packet &packet)
+{
+    if (!mqttClient.connected())
+    {
+        Logger::warn("MQTT", "Publish skipped: broker disconnected");
+        return false;
+    }
+
+    JsonDocument doc;
+
+    doc["schemaVersion"] = Config::SCHEMA_VERSION;
+    doc["deviceId"] = packet.deviceId;
+    doc["masterId"] = "CG-MASTER-TEST";
+    doc["nodeType"] = "unknown";
+    doc["firmwareVersion"] = Config::FIRMWARE_VERSION;
+    doc["sequence"] = packet.sequence;
+    doc["uptimeMs"] = packet.uptimeMs;
+    doc["packetType"] = packet.packetType;
+
+    JsonObject readings = doc["readings"].to<JsonObject>();
+    readings["value1"] = packet.value1;
+    readings["value2"] = packet.value2;
+    readings["value3"] = packet.value3;
+
+    char payload[384];
+    const size_t length = serializeJson(doc, payload, sizeof(payload));
+
+    if (length == 0 || length >= sizeof(payload))
+    {
+        Logger::error("MQTT", "Telemetry JSON serialization failed");
+        return false;
+    }
+
+    // Temporary topic for the first ESP-NOW-to-MQTT test.
+    const char *topic = "cg/test/espnow/telemetry";
+
+    if (!mqttClient.publish(topic, payload, false))
+    {
+        Logger::warn("MQTT", "Telemetry publish failed");
+        return false;
+    }
+
+    Logger::infof(
+        "MQTT",
+        "Telemetry published: node=%s seq=%lu",
+        packet.deviceId,
+        static_cast<unsigned long>(packet.sequence));
+
+    return true;
 }
