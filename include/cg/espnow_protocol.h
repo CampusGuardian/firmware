@@ -6,8 +6,9 @@ namespace CGProtocol
     constexpr uint8_t kProtocolVersion = 1;
     constexpr uint8_t kPacketHeartbeat = 1;
     constexpr uint8_t kPacketTelemetry = 2;
+    constexpr uint8_t kPacketAck = 3;
     constexpr size_t kDeviceIdLength = 24;
-    constexpr uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    constexpr uint8_t kBroadcastMac[6] = {0x00, 0x70, 0x07, 0x3A, 0x4F, 0xC0};
 
     // Keep this packed, fixed-size structure identical on every supported MCU.
     // This first-stage packet carries heartbeat metadata and three generic values.
@@ -54,7 +55,8 @@ namespace CGProtocol
             return false;
         if (packet->payloadLength != sizeof(Packet))
             return false;
-        if (packet->packetType != kPacketHeartbeat && packet->packetType != kPacketTelemetry)
+        if (packet->packetType != kPacketHeartbeat && packet->packetType != kPacketTelemetry &&
+            packet->packetType != kPacketAck)
             return false;
         if (packet->deviceId[0] == '\0')
             return false;

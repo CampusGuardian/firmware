@@ -5,6 +5,7 @@
 #include "cg/espnow_protocol.h"
 
 void masterEspNowBegin();
+void masterEspNowLoop();
 bool masterEspNowPeekPacket(CGProtocol::Packet &packet);
 void masterEspNowConsumePacket();
 
@@ -39,6 +40,21 @@ void setup()
 
 void loop()
 {
+
+    static uint32_t lastChannelCheck = 0;
+
+    if (millis() - lastChannelCheck >= 5000)
+    {
+        lastChannelCheck = millis();
+
+        Logger::infof(
+            "DIAG",
+            "WiFi status=%d channel=%d",
+            static_cast<int>(WiFi.status()),
+            WiFi.channel());
+    }
+    
+    masterEspNowLoop();
     masterMqttLoop();
 
     // Publish queued packets only while MQTT is connected.
