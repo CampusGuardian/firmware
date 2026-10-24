@@ -1,6 +1,20 @@
 #pragma once
 #include <Arduino.h>
 
+// Local credentials are intentionally excluded from version control.
+// Copy secrets.example.h to secrets.h and fill in local values.
+#if __has_include("cg/secrets.h")
+#include "cg/secrets.h"
+#else
+namespace CGSecrets {
+    constexpr char WIFI_SSID[] = "CHANGE_ME_WIFI_SSID";
+    constexpr char WIFI_PASSWORD[] = "CHANGE_ME_WIFI_PASSWORD";
+    constexpr char MQTT_USERNAME[] = "";
+    constexpr char MQTT_PASSWORD[] = "";
+    constexpr char OTA_PASSWORD[] = "CHANGE_ME_CG_OTA_PASSWORD";
+}
+#endif
+
 namespace Config
 {
     constexpr char DEVICE_ROLE[] = "master";
@@ -8,24 +22,21 @@ namespace Config
     constexpr uint16_t SCHEMA_VERSION = 1;
     constexpr char FIRMWARE_VERSION[] = "0.3.0";
 
-    // DEMONSTRATION NETWORK: connect the MASTER to the Windows Mobile Hotspot
-    // created by the laptop. Do not put the phone-hotspot credentials here unless
-    // the phone itself is the network the Master must join.
-    // Replace both values with the exact Windows hotspot name/password.
-    constexpr char DEMO_WIFI_SSID[] = "LAPTOP-Chinnu0";
-    constexpr char DEMO_WIFI_PASSWORD[] = "Chinnu@1818";
+    // Local-only demo network credentials are supplied by cg/secrets.h.
+    constexpr const char *DEMO_WIFI_SSID = CGSecrets::WIFI_SSID;
+    constexpr const char *DEMO_WIFI_PASSWORD = CGSecrets::WIFI_PASSWORD;
 
     // On a typical Windows Mobile Hotspot, the laptop-side adapter is 192.168.137.1.
     // Verify with ipconfig and change this if your adapter uses another address.
     constexpr char MQTT_HOST[] = "192.168.137.1";
     constexpr uint16_t MQTT_PORT = 1883;
-    constexpr char MQTT_USERNAME[] = ""; // leave empty for a local broker without auth
-    constexpr char MQTT_PASSWORD[] = "";
+    constexpr const char *MQTT_USERNAME = CGSecrets::MQTT_USERNAME;
+    constexpr const char *MQTT_PASSWORD = CGSecrets::MQTT_PASSWORD;
     constexpr char MQTT_CLIENT_ID[] = "CG-MASTER-00001";
     constexpr char MQTT_TELEMETRY_TOPIC[] = "cg/test/espnow/telemetry";
 
-    // Change to a unique strong password before enabling OTA on real hardware.
-    constexpr char OTA_PASSWORD[] = "18181818";
+    // OTA remains unavailable until a local strong password is configured.
+    constexpr const char *OTA_PASSWORD = CGSecrets::OTA_PASSWORD;
     // Normal node operation must not associate with Wi-Fi. Set true only for a dedicated OTA maintenance build.
     constexpr bool NODE_OTA_MODE = false;
     // Nodes scan 2.4 GHz channels and pair when they hear the Master. Master uses

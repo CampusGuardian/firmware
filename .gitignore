@@ -4,3 +4,4 @@
 .vscode/launch.json
 .vscode/ipch
 *.env
+include/cg/secrets.h
