@@ -48,7 +48,13 @@ bool addPeer(const uint8_t *mac) {
 void sendReply(const uint8_t *mac, uint8_t type, uint32_t sequence) {
     CGProtocol::Packet reply{};
     CGProtocol::initializePacket(reply, type, CGProtocol::kMasterDeviceId, sequence, millis());
-    const esp_err_t result = esp_now_send(mac, reinterpret_cast<const uint8_t *>(&reply), sizeof(reply));
+    uint8_t frame[CGProtocol::kFrameSize];
+    size_t frameLength = 0;
+    if (!CGProtocol::encodePacket(reply, frame, sizeof(frame), frameLength)) {
+        Logger::error("ESPNOW", "Could not encode reply frame");
+        return;
+    }
+    const esp_err_t result = esp_now_send(mac, frame, frameLength);
     if (result != ESP_OK) Logger::warnf("ESPNOW", "Reply send returned %d", static_cast<int>(result));
 }
 
@@ -60,12 +66,12 @@ void handleDataSent(const uint8_t *macAddr, esp_now_send_status_t status) {
 }
 
 void handleDataReceived(const uint8_t *macAddr, const uint8_t *data, int len) {
-    if (macAddr == nullptr || !CGProtocol::validatePacket(data, len)) {
+    CGProtocol::Packet packet{};
+    if (macAddr == nullptr || len < 0 ||
+        !CGProtocol::decodePacket(data, static_cast<size_t>(len), packet)) {
         Logger::warn("ESPNOW", "Dropped malformed or unsupported packet");
         return;
     }
-    CGProtocol::Packet packet{};
-    memcpy(&packet, data, sizeof(packet));
 
     if (packet.packetType == CGProtocol::kPacketHello) {
         if (!addPeer(macAddr)) return;

@@ -25,8 +25,14 @@ void makeDeviceId() {
 void sendHello() {
     CGProtocol::Packet packet{};
     CGProtocol::initializePacket(packet, CGProtocol::kPacketHello, deviceId, ++sequenceNumber, millis());
+    uint8_t frame[CGProtocol::kFrameSize];
+    size_t frameLength = 0;
+    if (!CGProtocol::encodePacket(packet, frame, sizeof(frame), frameLength) || frameLength > 250) {
+        Serial.println("[ERROR]: Could not encode HELLO frame");
+        return;
+    }
     const int result = esp_now_send(const_cast<uint8_t *>(CGProtocol::kBroadcastMac),
-        reinterpret_cast<uint8_t *>(&packet), sizeof(packet));
+        frame, static_cast<uint8_t>(frameLength));
     if (result != 0) Serial.printf("[WARN]: HELLO send returned %d on channel %u\n", result, scanChannel);
 }
 void setScanChannel(uint8_t channel) {
@@ -44,8 +50,9 @@ void onDataSent(uint8_t *mac, uint8_t status) {
     }
 }
 void onDataReceived(uint8_t *mac, uint8_t *data, uint8_t len) {
-    if (mac == nullptr || !CGProtocol::validatePacket(data, len)) return;
-    const auto *packet = reinterpret_cast<const CGProtocol::Packet *>(data);
+    CGProtocol::Packet decoded{};
+    if (mac == nullptr || !CGProtocol::decodePacket(data, static_cast<size_t>(len), decoded)) return;
+    const auto *packet = &decoded;
     if (packet->packetType == CGProtocol::kPacketHelloAck) {
         memcpy(masterMac, mac, sizeof(masterMac));
         if (esp_now_is_peer_exist(masterMac) == 0 &&
@@ -132,6 +139,12 @@ void nodeTransportLoop() {
     lastSendMs = now;
     CGProtocol::Packet packet{};
     CGProtocol::initializePacket(packet, CGProtocol::kPacketHeartbeat, deviceId, ++sequenceNumber, now);
-    const int result = esp_now_send(masterMac, reinterpret_cast<uint8_t *>(&packet), sizeof(packet));
+    uint8_t frame[CGProtocol::kFrameSize];
+    size_t frameLength = 0;
+    if (!CGProtocol::encodePacket(packet, frame, sizeof(frame), frameLength) || frameLength > 250) {
+        Serial.println("[ERROR]: Could not encode heartbeat frame");
+        return;
+    }
+    const int result = esp_now_send(masterMac, frame, static_cast<uint8_t>(frameLength));
     if (result != 0) Serial.printf("[WARN]: Heartbeat send returned %d\n", result);
 }

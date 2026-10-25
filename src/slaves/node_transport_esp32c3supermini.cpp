@@ -46,8 +46,10 @@ void handleDataSent(const uint8_t *mac, esp_now_send_status_t status) {
 }
 
 void handleDataReceived(const uint8_t *mac, const uint8_t *data, int len) {
-    if (mac == nullptr || !CGProtocol::validatePacket(data, len)) return;
-    const auto *packet = reinterpret_cast<const CGProtocol::Packet *>(data);
+    CGProtocol::Packet decoded{};
+    if (mac == nullptr || len < 0 ||
+        !CGProtocol::decodePacket(data, static_cast<size_t>(len), decoded)) return;
+    const auto *packet = &decoded;
     if (packet->packetType == CGProtocol::kPacketHelloAck) {
         memcpy(masterMac, mac, sizeof(masterMac));
         if (!addPeer(masterMac)) {
@@ -90,8 +92,13 @@ void onDataReceived(const uint8_t *mac, const uint8_t *data, int len) {
 void sendHello() {
     CGProtocol::Packet packet{};
     CGProtocol::initializePacket(packet, CGProtocol::kPacketHello, deviceId, ++sequenceNumber, millis());
-    const esp_err_t result = esp_now_send(CGProtocol::kBroadcastMac,
-        reinterpret_cast<const uint8_t *>(&packet), sizeof(packet));
+    uint8_t frame[CGProtocol::kFrameSize];
+    size_t frameLength = 0;
+    if (!CGProtocol::encodePacket(packet, frame, sizeof(frame), frameLength)) {
+        Serial.println("[ERROR]: Could not encode HELLO frame");
+        return;
+    }
+    const esp_err_t result = esp_now_send(CGProtocol::kBroadcastMac, frame, frameLength);
     if (result != ESP_OK) Serial.printf("[WARN]: HELLO send returned %d on channel %u\n",
         static_cast<int>(result), static_cast<unsigned>(scanChannel));
 }
@@ -199,6 +206,12 @@ void nodeTransportLoop() {
     lastSendMs = now;
     CGProtocol::Packet packet{};
     CGProtocol::initializePacket(packet, CGProtocol::kPacketHeartbeat, deviceId, ++sequenceNumber, now);
-    const esp_err_t result = esp_now_send(masterMac, reinterpret_cast<const uint8_t *>(&packet), sizeof(packet));
+    uint8_t frame[CGProtocol::kFrameSize];
+    size_t frameLength = 0;
+    if (!CGProtocol::encodePacket(packet, frame, sizeof(frame), frameLength)) {
+        Serial.println("[ERROR]: Could not encode heartbeat frame");
+        return;
+    }
+    const esp_err_t result = esp_now_send(masterMac, frame, frameLength);
     if (result != ESP_OK) Serial.printf("[WARN]: Heartbeat send returned %d\n", static_cast<int>(result));
 }
