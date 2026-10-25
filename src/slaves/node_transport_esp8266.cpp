@@ -9,6 +9,7 @@ extern "C" {
 #include <cstring>
 #include "cg/config.h"
 #include "cg/espnow_protocol.h"
+#include "cg/identity_store.h"
 
 namespace {
 char deviceId[CGProtocol::kDeviceIdLength] = {0};
@@ -17,11 +18,7 @@ uint8_t scanChannel = Config::ESPNOW_SCAN_CHANNEL_MIN;
 uint32_t sequenceNumber = 0, lastChannelSwitchMs = 0, lastSendMs = 0, lastAckMs = 0;
 bool paired = false, transportReady = false, otaReady = false;
 
-void makeDeviceId() {
-    uint8_t mac[6]; WiFi.macAddress(mac);
-    snprintf(deviceId, sizeof(deviceId), "8266-%02X%02X%02X%02X%02X%02X",
-             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-}
+
 void sendHello() {
     CGProtocol::Packet packet{};
     CGProtocol::initializePacket(packet, CGProtocol::kPacketHello, deviceId, ++sequenceNumber, millis());
@@ -73,6 +70,13 @@ void onDataReceived(uint8_t *mac, uint8_t *data, uint8_t len) {
 
 void nodeTransportBegin() {
     WiFi.mode(WIFI_STA);
+    const CGIdentityStore::Result identityResult = CGIdentityStore::begin(deviceId, sizeof(deviceId));
+    if (identityResult == CGIdentityStore::Result::Corrupt || identityResult == CGIdentityStore::Result::StorageFailure) {
+        Serial.println("[ERROR]: Persistent device identity is corrupt/unavailable; transport disabled (no automatic identity replacement)");
+        return;
+    }
+    Serial.printf("[INFO]: Persistent deviceId=%s identityState=%s\n", deviceId,
+        identityResult == CGIdentityStore::Result::Loaded ? "PENDING_STORED" : "PENDING_NEW");
     if (Config::NODE_OTA_MODE) {
         if (strncmp(Config::DEMO_WIFI_SSID, "CHANGE_ME_", 10) == 0 ||
             strncmp(Config::DEMO_WIFI_PASSWORD, "CHANGE_ME_", 10) == 0) {
@@ -87,8 +91,7 @@ void nodeTransportBegin() {
         if (String(Config::OTA_PASSWORD) == "CHANGE_ME_CG_OTA_PASSWORD") {
             Serial.println("[ERROR]: Set a unique strong OTA_PASSWORD before enabling OTA mode"); return;
         }
-        makeDeviceId();
-        ArduinoOTA.setHostname(deviceId);
+            ArduinoOTA.setHostname(deviceId);
         ArduinoOTA.setPassword(Config::OTA_PASSWORD);
         ArduinoOTA.begin();
         otaReady = true;
@@ -98,8 +101,7 @@ void nodeTransportBegin() {
         WiFi.disconnect(false);
         scanChannel = Config::ESPNOW_SCAN_CHANNEL_MIN;
         wifi_set_channel(scanChannel);
-        makeDeviceId();
-        Serial.println("[INFO]: Normal mode: Wi-Fi association disabled; scanning 2.4 GHz channels for Master");
+            Serial.println("[INFO]: Normal mode: Wi-Fi association disabled; scanning 2.4 GHz channels for Master");
     }
     if (esp_now_init() != 0) { Serial.println("[ERROR]: ESP-NOW init failed"); return; }
     esp_now_set_self_role(ESP_NOW_ROLE_COMBO);

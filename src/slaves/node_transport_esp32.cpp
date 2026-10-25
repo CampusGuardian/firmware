@@ -8,6 +8,7 @@
 #include <cstring>
 #include "cg/config.h"
 #include "cg/espnow_protocol.h"
+#include "cg/identity_store.h"
 
 namespace {
 char deviceId[CGProtocol::kDeviceIdLength] = {0};
@@ -21,11 +22,7 @@ bool paired = false;
 bool transportReady = false;
 bool otaReady = false;
 
-void makeDeviceId() {
-    uint8_t mac[6]; WiFi.macAddress(mac);
-    snprintf(deviceId, sizeof(deviceId), "esp32-%02X%02X%02X%02X%02X%02X",
-             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-}
+
 
 bool addPeer(const uint8_t *mac) {
     if (esp_now_is_peer_exist(mac)) return true;
@@ -118,6 +115,13 @@ void setScanChannel(uint8_t channel) {
 
 void nodeTransportBegin() {
     WiFi.mode(WIFI_STA);
+    const CGIdentityStore::Result identityResult = CGIdentityStore::begin(deviceId, sizeof(deviceId));
+    if (identityResult == CGIdentityStore::Result::Corrupt || identityResult == CGIdentityStore::Result::StorageFailure) {
+        Serial.println("[ERROR]: Persistent device identity is corrupt/unavailable; transport disabled (no automatic identity replacement)");
+        return;
+    }
+    Serial.printf("[INFO]: Persistent deviceId=%s identityState=%s\n", deviceId,
+        identityResult == CGIdentityStore::Result::Loaded ? "PENDING_STORED" : "PENDING_NEW");
     WiFi.setSleep(false);
 
     if (Config::NODE_OTA_MODE) {
@@ -138,8 +142,7 @@ void nodeTransportBegin() {
             Serial.println("[ERROR]: Set a unique strong OTA_PASSWORD before enabling OTA mode");
             return;
         }
-        makeDeviceId();
-        ArduinoOTA.setHostname(deviceId);
+            ArduinoOTA.setHostname(deviceId);
         ArduinoOTA.setPassword(Config::OTA_PASSWORD);
         ArduinoOTA.begin();
         otaReady = true;
@@ -153,8 +156,7 @@ void nodeTransportBegin() {
             return;
         }
         Serial.println("[INFO]: Normal mode: Wi-Fi association disabled; scanning 2.4 GHz channels for Master");
-        makeDeviceId();
-    }
+        }
 
     if (esp_now_init() != ESP_OK) { Serial.println("[ERROR]: ESP-NOW init failed"); return; }
     esp_now_register_send_cb(onDataSent);
