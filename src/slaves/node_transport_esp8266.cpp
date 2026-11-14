@@ -13,12 +13,15 @@ extern "C"
 #include "cg/identity_store.h"
 #include "cg/node_provisioning.h"
 #include "cg/node_enrollment.h"
+#include "cg/runtime_frame.h"
 
 namespace
 {
     char deviceId[CGProtocol::kDeviceIdLength] = {0};
     uint8_t deviceKey[32] = {0};
     uint32_t deviceKeyVersion = 0;
+    uint32_t bootCounter = 0;
+    uint8_t bootId[CGRuntimeFrame::kBootIdBytes] = {0};
     bool hasDeviceKey = false;
     uint8_t masterMac[6] = {0};
     uint8_t scanChannel = Config::ESPNOW_SCAN_CHANNEL_MIN;
@@ -117,8 +120,10 @@ void nodeTransportBegin()
 {
     WiFi.mode(WIFI_STA);
     const CGIdentityStore::Result identityResult = CGIdentityStore::begin(
-        deviceId, sizeof(deviceId), deviceKey, deviceKeyVersion);
+        deviceId, sizeof(deviceId), deviceKey, deviceKeyVersion, bootCounter);
     hasDeviceKey = identityResult == CGIdentityStore::Result::Loaded;
+    if (hasDeviceKey)
+        CGIdentityStore::fillRandom(bootId, sizeof(bootId));
     if (identityResult == CGIdentityStore::Result::Corrupt || identityResult == CGIdentityStore::Result::StorageFailure)
     {
         Serial.println("[ERROR]: Persistent device identity is corrupt/unavailable; transport disabled (no automatic identity replacement)");
@@ -186,10 +191,12 @@ void nodeTransportLoop()
 {
     if (otaReady)
         ArduinoOTA.handle();
-    if (CGNodeProvisioning::pollSerial(deviceId, sizeof(deviceId), deviceKey, deviceKeyVersion, hasDeviceKey))
+    if (CGNodeProvisioning::pollSerial(deviceId, sizeof(deviceId), deviceKey, deviceKeyVersion, bootCounter, hasDeviceKey))
     {
         paired = false;
         memset(masterMac, 0, sizeof(masterMac));
+        if (hasDeviceKey)
+            CGIdentityStore::fillRandom(bootId, sizeof(bootId));
         if (transportReady)
             sendHello();
     }
@@ -222,19 +229,23 @@ void nodeTransportLoop()
         }
         return;
     }
+    if (!hasDeviceKey || bootCounter == 0)
+        return;
     if (now - lastSendMs < Config::ESPNOW_SEND_INTERVAL_MS)
         return;
     lastSendMs = now;
     CGProtocol::Packet packet{};
     CGProtocol::initializePacket(packet, CGProtocol::kPacketHeartbeat, deviceId, ++sequenceNumber, now);
-    uint8_t frame[CGProtocol::kFrameSize];
+    uint8_t frame[CGRuntimeFrame::kMaxFrameSize];
     size_t frameLength = 0;
-    if (!CGProtocol::encodePacket(packet, frame, sizeof(frame), frameLength) || frameLength > 250)
+    if (!CGRuntimeFrame::encode(packet, bootId, bootCounter, deviceKeyVersion, deviceKey,
+                                frame, sizeof(frame), frameLength))
     {
-        Serial.println("[ERROR]: Could not encode heartbeat frame");
+        Serial.println("[ERROR]: Could not authenticate runtime frame");
         return;
     }
     const int result = esp_now_send(masterMac, frame, static_cast<uint8_t>(frameLength));
+    memset(frame, 0, sizeof(frame));
     if (result != 0)
         Serial.printf("[WARN]: Heartbeat send returned %d\n", result);
 }
