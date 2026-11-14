@@ -33,8 +33,11 @@ namespace Config
     constexpr uint16_t MQTT_PORT = 1883;
     constexpr const char *MQTT_USERNAME = CGSecrets::MQTT_USERNAME;
     constexpr const char *MQTT_PASSWORD = CGSecrets::MQTT_PASSWORD;
+    constexpr char MASTER_DEVICE_ID[] = "CG-MASTER-00001";
     constexpr char MQTT_CLIENT_ID[] = "CG-MASTER-00001";
-    constexpr char MQTT_TELEMETRY_TOPIC[] = "cg/test/espnow/telemetry";
+    // Replace both routing placeholders with the Master’s approved registry assignment.
+    constexpr char MQTT_SITE_ID[] = "CHANGE_ME_SITE_ID";
+    constexpr char MQTT_FLOOR_ID[] = "CHANGE_ME_FLOOR_ID";
 
     // OTA remains unavailable until a local strong password is configured.
     constexpr const char *OTA_PASSWORD = CGSecrets::OTA_PASSWORD;
