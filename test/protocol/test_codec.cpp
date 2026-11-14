@@ -17,14 +17,14 @@ static void testRoundTripAndGoldenBytes()
     uint8_t frame[CGProtocol::kFrameSize] = {};
     size_t written = 0;
     assert(CGProtocol::encodePacket(source, frame, sizeof(frame), written));
-    assert(written == 52);
+    assert(written == 68);
     assert(std::memcmp(frame, "CG01", 4) == 0);
     assert(frame[4] == 1 && frame[5] == CGProtocol::kPacketTelemetry);
-    assert(frame[6] == 52 && frame[7] == 0);
-    assert(frame[32] == 0x78 && frame[33] == 0x56 && frame[34] == 0x34 && frame[35] == 0x12);
-    assert(frame[36] == 0xEF && frame[37] == 0xCD && frame[38] == 0xAB && frame[39] == 0x90);
-    assert(frame[40] == 0x00 && frame[41] == 0x00 && frame[42] == 0x80 && frame[43] == 0x3F); // 1.0f
-    assert(frame[44] == 0x00 && frame[45] == 0x00 && frame[46] == 0x20 && frame[47] == 0xC0); // -2.5f
+    assert(frame[6] == 68 && frame[7] == 0);
+    assert(frame[48] == 0x78 && frame[49] == 0x56 && frame[50] == 0x34 && frame[51] == 0x12);
+    assert(frame[52] == 0xEF && frame[53] == 0xCD && frame[54] == 0xAB && frame[55] == 0x90);
+    assert(frame[56] == 0x00 && frame[57] == 0x00 && frame[58] == 0x80 && frame[59] == 0x3F); // 1.0f
+    assert(frame[60] == 0x00 && frame[61] == 0x00 && frame[62] == 0x20 && frame[63] == 0xC0); // -2.5f
 
     CGProtocol::Packet decoded{};
     assert(CGProtocol::decodePacket(frame, written, decoded));
