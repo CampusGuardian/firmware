@@ -6,7 +6,8 @@
 #if __has_include("cg/secrets.h")
 #include "cg/secrets.h"
 #else
-namespace CGSecrets {
+namespace CGSecrets
+{
     constexpr char WIFI_SSID[] = "CHANGE_ME_WIFI_SSID";
     constexpr char WIFI_PASSWORD[] = "CHANGE_ME_WIFI_PASSWORD";
     constexpr char MQTT_USERNAME[] = "";

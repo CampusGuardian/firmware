@@ -12,8 +12,8 @@ namespace CGProtocol
     constexpr uint8_t kPacketHello = 3;
     constexpr uint8_t kPacketHelloAck = 4;
     constexpr uint8_t kPacketAck = 5;
-    constexpr size_t kDeviceIdLength = 24;
-    constexpr size_t kFrameSize = 52;
+    constexpr size_t kDeviceIdLength = 40;
+    constexpr size_t kFrameSize = 68;
     constexpr size_t kMaxFrameSize = 250; // Conservative ESP-NOW application-frame ceiling.
     constexpr uint8_t kBroadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     constexpr char kMasterDeviceId[] = "CG-MASTER-00001";
@@ -31,11 +31,11 @@ namespace CGProtocol
         float value3;
     };
 
-    // Wire format v1 (52 bytes), all integer fields little-endian:
+    // Wire format v1 (68 bytes), all integer fields little-endian:
     // 0..3 magic "CG01"; 4 version; 5 type; 6..7 total frame length;
-    // 8..31 NUL-terminated UTF-8/ASCII device ID, zero padded;
-    // 32..35 sequence u32; 36..39 uptimeMs u32;
-    // 40..43, 44..47, 48..51 IEEE-754 binary32 bit patterns, little-endian.
+    // 8..47 NUL-terminated ASCII device ID, zero padded;
+    // 48..51 sequence u32; 52..55 uptimeMs u32;
+    // 56..59, 60..63, 64..67 IEEE-754 binary32 bit patterns, little-endian.
     // This codec deliberately avoids native struct layout, alignment and padding.
 
     namespace Wire
@@ -45,11 +45,11 @@ namespace CGProtocol
         constexpr size_t kTypeOffset = 5;
         constexpr size_t kLengthOffset = 6;
         constexpr size_t kDeviceIdOffset = 8;
-        constexpr size_t kSequenceOffset = 32;
-        constexpr size_t kUptimeOffset = 36;
-        constexpr size_t kValue1Offset = 40;
-        constexpr size_t kValue2Offset = 44;
-        constexpr size_t kValue3Offset = 48;
+        constexpr size_t kSequenceOffset = 48;
+        constexpr size_t kUptimeOffset = 52;
+        constexpr size_t kValue1Offset = 56;
+        constexpr size_t kValue2Offset = 60;
+        constexpr size_t kValue3Offset = 64;
     }
 
     inline bool isKnownPacketType(uint8_t type)
