@@ -11,6 +11,7 @@
 #include "cg/espnow_protocol.h"
 #include "cg/runtime_frame.h"
 
+bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &challenge, uint32_t expiresAtUnix);
 static WiFiClientSecure mqttTlsClient;
 static PubSubClient mqttClient(mqttTlsClient);
 static uint32_t lastWifiAttemptMs = 0;
@@ -41,15 +42,155 @@ static bool isDeviceQuarantined(const char *deviceId)
     return false;
 }
 
+static const char *kB64Url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+static bool decodeBase64Url32(const char *text, uint8_t out[32])
+{
+    if (!text || strlen(text) != 43)
+        return false;
+    uint32_t accumulator = 0;
+    unsigned bits = 0;
+    size_t outLen = 0;
+    for (const char *p = text; *p; ++p)
+    {
+        const char *found = strchr(kB64Url, *p);
+        if (!found)
+            return false;
+        accumulator = (accumulator << 6) | static_cast<uint32_t>(found - kB64Url);
+        bits += 6;
+        if (bits >= 8)
+        {
+            bits -= 8;
+            if (outLen >= 32)
+                return false;
+            out[outLen++] = static_cast<uint8_t>((accumulator >> bits) & 0xff);
+        }
+    }
+    return outLen == 32 && bits == 2 && (accumulator & 0x03) == 0;
+}
+static size_t encodeBase64Url32(const uint8_t input[32], char out[44])
+{
+    size_t i = 0, o = 0;
+    while (i + 3 <= 32)
+    {
+        uint32_t v = (uint32_t(input[i]) << 16) | (uint32_t(input[i + 1]) << 8) | input[i + 2];
+        out[o++] = kB64Url[(v >> 18) & 63];
+        out[o++] = kB64Url[(v >> 12) & 63];
+        out[o++] = kB64Url[(v >> 6) & 63];
+        out[o++] = kB64Url[v & 63];
+        i += 3;
+    }
+    if (32 - i == 2)
+    {
+        uint32_t v = (uint32_t(input[i]) << 16) | (uint32_t(input[i + 1]) << 8);
+        out[o++] = kB64Url[(v >> 18) & 63];
+        out[o++] = kB64Url[(v >> 12) & 63];
+        out[o++] = kB64Url[(v >> 6) & 63];
+    }
+    out[o] = '\0';
+    return o;
+}
+static bool buildEnrollmentCommandTopic(char *out, size_t capacity)
+{
+    int n = snprintf(out, capacity, "cg/v1/%s/%s/masters/%s/enrollment/command", Config::MQTT_SITE_ID, Config::MQTT_FLOOR_ID, Config::MASTER_DEVICE_ID);
+    return n > 0 && static_cast<size_t>(n) < capacity;
+}
+static bool handleEnrollmentChallenge(const char *topic, JsonDocument &doc)
+{
+    char expectedTopic[256];
+    if (!buildEnrollmentCommandTopic(expectedTopic, sizeof(expectedTopic)) || strcmp(topic, expectedTopic) != 0)
+        return false;
+    const char *messageType = doc["messageType"] | "";
+    const char *messageId = doc["messageId"] | "";
+    const char *issuedAt = doc["issuedAt"] | "";
+    const char *masterId = doc["masterId"] | "";
+    const char *deviceId = doc["deviceId"] | "";
+    const char *sessionId = doc["sessionId"] | "";
+    const char *protocol = doc["protocolVersion"] | "";
+    const char *challengeText = doc["challenge"] | "";
+    const uint32_t keyVersion = doc["keyVersion"] | 0;
+    const uint64_t expiryMs = doc["expiresAtUnixMs"].as<uint64_t>();
+    if ((doc["schemaVersion"] | 0) != 1 || strcmp(messageType, "enrollment.challenge") != 0 ||
+        !messageId || strlen(messageId) != 36 || messageId[8] != '-' || messageId[13] != '-' || messageId[18] != '-' || messageId[23] != '-' ||
+        !issuedAt || strlen(issuedAt) < 20 ||
+        strcmp(masterId, Config::MASTER_DEVICE_ID) != 0 || !validDeviceIdText(deviceId) ||
+        !sessionId || strlen(sessionId) != 36 || sessionId[8] != '-' || sessionId[13] != '-' || sessionId[18] != '-' || sessionId[23] != '-' || !protocol ||
+        strcmp(protocol, CGEnrollmentCrypto::kProtocolVersion) != 0 || keyVersion == 0 ||
+        expiryMs <= static_cast<uint64_t>(time(nullptr)) * 1000ULL ||
+        expiryMs > static_cast<uint64_t>(time(nullptr) + 600) * 1000ULL)
+    {
+        Logger::warn("MQTT", "Invalid or expired enrollment challenge rejected");
+        return true;
+    }
+    CGEnrollmentFrame::Message challenge{};
+    challenge.type = CGEnrollmentFrame::kChallenge;
+    challenge.keyVersion = keyVersion;
+    strncpy(challenge.deviceId, deviceId, sizeof(challenge.deviceId) - 1);
+    strncpy(challenge.sessionId, sessionId, sizeof(challenge.sessionId) - 1);
+    strncpy(challenge.masterId, masterId, sizeof(challenge.masterId) - 1);
+    strncpy(challenge.protocolVersion, protocol, sizeof(challenge.protocolVersion) - 1);
+    if (!decodeBase64Url32(challengeText, challenge.challenge))
+    {
+        Logger::warn("MQTT", "Enrollment challenge encoding rejected");
+        return true;
+    }
+    const uint32_t expiryUnix = static_cast<uint32_t>(expiryMs / 1000ULL);
+    if (!masterEspNowSendEnrollmentChallenge(challenge, expiryUnix))
+        Logger::warnf("MQTT", "Could not relay enrollment challenge to discovered node=%s", deviceId);
+    return true;
+}
+static void makeUuidV4(char out[37])
+{
+    uint8_t b[16];
+    esp_fill_random(b, sizeof(b));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    snprintf(out, 37, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    memset(b, 0, sizeof(b));
+}
+bool masterMqttPublishEnrollmentProof(const CGEnrollmentFrame::Message &proof)
+{
+    if (!mqttClient.connected() || proof.type != CGEnrollmentFrame::kProof)
+        return false;
+    if (!validTopicComponent(Config::MQTT_SITE_ID) || !validTopicComponent(Config::MQTT_FLOOR_ID) || !validTopicComponent(Config::MASTER_DEVICE_ID))
+        return false;
+    char topic[256];
+    int tn = snprintf(topic, sizeof(topic), "cg/v1/%s/%s/masters/%s/enrollment/event", Config::MQTT_SITE_ID, Config::MQTT_FLOOR_ID, Config::MASTER_DEVICE_ID);
+    if (tn <= 0 || static_cast<size_t>(tn) >= sizeof(topic))
+        return false;
+    char challenge[44], proofText[44], messageId[37];
+    encodeBase64Url32(proof.challenge, challenge);
+    encodeBase64Url32(proof.proof, proofText);
+    makeUuidV4(messageId);
+    char payload[768];
+    int n = snprintf(payload, sizeof(payload),
+                     "{\"schemaVersion\":1,\"messageType\":\"enrollment.proof\",\"messageId\":\"%s\",\"sessionId\":\"%s\",\"deviceId\":\"%s\",\"protocolVersion\":\"%s\",\"challenge\":\"%s\",\"proof\":\"%s\",\"keyVersion\":%lu}",
+                     messageId, proof.sessionId, proof.deviceId, proof.protocolVersion, challenge, proofText, static_cast<unsigned long>(proof.keyVersion));
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(payload))
+        return false;
+    const bool ok = mqttClient.publish(topic, payload, false);
+    if (ok)
+        Logger::infof("MQTT", "Enrollment proof published for node=%s session=%s", proof.deviceId, proof.sessionId);
+    else
+        Logger::warn("MQTT", "Enrollment proof publish failed; proof remains queued for retry");
+    return ok;
+}
 static void handleMasterCommand(char *topic, uint8_t *payload, unsigned int length)
 {
-    (void)topic;
-    if (!payload || length == 0 || length > 4096)
+    if (!topic || !payload || length == 0 || length > 4096)
         return;
     JsonDocument doc;
     if (deserializeJson(doc, payload, length) != DeserializationError::Ok)
     {
         Logger::warn("MQTT", "Malformed backend command ignored");
+        return;
+    }
+    if (handleEnrollmentChallenge(topic, doc))
+        return;
+    char expectedCommandTopic[256];
+    if (!buildMasterCommandTopic(expectedCommandTopic, sizeof(expectedCommandTopic)) || strcmp(topic, expectedCommandTopic) != 0)
+    {
+        Logger::warn("MQTT", "Command received on an unassigned topic; ignored");
         return;
     }
     const char *commandType = doc["commandType"] | "";
@@ -365,14 +506,17 @@ void masterMqttLoop()
         {
             Logger::info("MQTT", "TLS broker connection authenticated successfully");
             char commandTopic[256];
-            if (!buildMasterCommandTopic(commandTopic, sizeof(commandTopic)) || !mqttClient.subscribe(commandTopic, 1))
+            char enrollmentTopic[256];
+            if (!buildMasterCommandTopic(commandTopic, sizeof(commandTopic)) ||
+                !buildEnrollmentCommandTopic(enrollmentTopic, sizeof(enrollmentTopic)) ||
+                !mqttClient.subscribe(commandTopic, 1) || !mqttClient.subscribe(enrollmentTopic, 1))
             {
-                Logger::error("MQTT", "Could not subscribe to the assigned Master command topic; disconnecting");
+                Logger::error("MQTT", "Could not subscribe to assigned Master command/enrollment topics; disconnecting");
                 mqttClient.disconnect();
             }
             else
             {
-                Logger::info("MQTT", "Subscribed to assigned Master command topic for retained security snapshots");
+                Logger::info("MQTT", "Subscribed to assigned Master command and enrollment challenge topics");
             }
         }
         else

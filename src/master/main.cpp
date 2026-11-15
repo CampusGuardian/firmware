@@ -9,10 +9,13 @@ void masterEspNowBegin();
 void masterEspNowLoop();
 bool masterEspNowPeekFrame(uint8_t *out, size_t capacity, size_t &length);
 void masterEspNowConsumeFrame();
+bool masterEspNowPeekEnrollmentProof(CGEnrollmentFrame::Message &out);
+void masterEspNowConsumeEnrollmentProof();
 void masterMqttBegin();
 void masterMqttLoop();
 bool masterMqttIsConnected();
 bool masterMqttPublishRuntimeFrame(const uint8_t *frame, size_t frameLength);
+bool masterMqttPublishEnrollmentProof(const CGEnrollmentFrame::Message &proof);
 
 void setup()
 {
@@ -35,6 +38,12 @@ void loop()
 
     if (masterMqttIsConnected())
     {
+        CGEnrollmentFrame::Message enrollmentProof{};
+        if (masterEspNowPeekEnrollmentProof(enrollmentProof))
+        {
+            if (masterMqttPublishEnrollmentProof(enrollmentProof))
+                masterEspNowConsumeEnrollmentProof();
+        }
         uint8_t frame[CGRuntimeFrame::kMaxFrameSize];
         size_t frameLength = 0;
         if (masterEspNowPeekFrame(frame, sizeof(frame), frameLength))
