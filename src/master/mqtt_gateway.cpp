@@ -1,19 +1,97 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <ArduinoOTA.h>
 #include <PubSubClient.h>
+#include <ArduinoJson.h>
 #include <cstdio>
+#include <ctime>
 #include "cg/config.h"
 #include "cg/logger.h"
 #include "cg/espnow_protocol.h"
 #include "cg/runtime_frame.h"
 
-static WiFiClient wifiClient;
-static PubSubClient mqttClient(wifiClient);
+static WiFiClientSecure mqttTlsClient;
+static PubSubClient mqttClient(mqttTlsClient);
 static uint32_t lastWifiAttemptMs = 0;
 static uint32_t lastMqttAttemptMs = 0;
 static bool otaReady = false;
 static bool wifiAttemptStarted = false;
+static bool clockReady = false;
+static uint32_t lastClockSyncAttemptMs = 0;
+static char quarantinedDeviceIds[64][40] = {{0}};
+static char nextQuarantineDeviceIds[64][40] = {{0}};
+static size_t quarantinedDeviceCount = 0;
+
+static bool validDeviceIdText(const char *id)
+{
+    if (!id || !id[0] || strlen(id) >= 40)
+        return false;
+    for (const char *p = id; *p; ++p)
+        if (!((*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-'))
+            return false;
+    return true;
+}
+
+static bool isDeviceQuarantined(const char *deviceId)
+{
+    for (size_t i = 0; i < quarantinedDeviceCount; ++i)
+        if (strcmp(quarantinedDeviceIds[i], deviceId) == 0)
+            return true;
+    return false;
+}
+
+static void handleMasterCommand(char *topic, uint8_t *payload, unsigned int length)
+{
+    (void)topic;
+    if (!payload || length == 0 || length > 4096)
+        return;
+    JsonDocument doc;
+    if (deserializeJson(doc, payload, length) != DeserializationError::Ok)
+    {
+        Logger::warn("MQTT", "Malformed backend command ignored");
+        return;
+    }
+    const char *commandType = doc["commandType"] | "";
+    if ((doc["schemaVersion"] | 0) != 1 || strcmp(commandType, "device.quarantine.snapshot") != 0 || !doc["deviceIds"].is<JsonArray>())
+    {
+        Logger::warn("MQTT", "Unsupported backend command ignored");
+        return;
+    }
+    JsonArrayConst ids = doc["deviceIds"].as<JsonArrayConst>();
+    if (ids.size() > 64)
+    {
+        Logger::error("MQTT", "Quarantine snapshot exceeds local capacity; refusing partial update");
+        return;
+    }
+    memset(nextQuarantineDeviceIds, 0, sizeof(nextQuarantineDeviceIds));
+    size_t count = 0;
+    for (JsonVariantConst item : ids)
+    {
+        const char *id = item.as<const char *>();
+        if (!validDeviceIdText(id))
+        {
+            Logger::error("MQTT", "Invalid device ID in quarantine snapshot; refusing update");
+            return;
+        }
+        for (size_t j = 0; j < count; ++j)
+            if (strcmp(nextQuarantineDeviceIds[j], id) == 0)
+            {
+                Logger::error("MQTT", "Duplicate device ID in quarantine snapshot; refusing update");
+                return;
+            }
+        strncpy(nextQuarantineDeviceIds[count++], id, sizeof(nextQuarantineDeviceIds[0]) - 1);
+    }
+    memcpy(quarantinedDeviceIds, nextQuarantineDeviceIds, sizeof(quarantinedDeviceIds));
+    quarantinedDeviceCount = count;
+    Logger::warnf("MQTT", "Applied backend quarantine snapshot; blocked node count=%u", static_cast<unsigned>(count));
+}
+
+static bool buildMasterCommandTopic(char *out, size_t capacity)
+{
+    const int n = snprintf(out, capacity, "cg/v1/%s/%s/masters/%s/command", Config::MQTT_SITE_ID, Config::MQTT_FLOOR_ID, Config::MASTER_DEVICE_ID);
+    return n > 0 && static_cast<size_t>(n) < capacity;
+}
 
 static bool wifiConfigured()
 {
@@ -25,7 +103,41 @@ static bool wifiConfigured()
 
 static bool mqttCredentialsConfigured()
 {
-    return Config::MQTT_USERNAME[0] != '\0' && Config::MQTT_PASSWORD[0] != '\0';
+    return Config::MQTT_USERNAME[0] != '\0' &&
+           strncmp(Config::MQTT_USERNAME, "CHANGE_ME_", 10) != 0 &&
+           Config::MQTT_PASSWORD[0] != '\0' &&
+           strncmp(Config::MQTT_PASSWORD, "CHANGE_ME_", 10) != 0;
+}
+
+static bool mqttCaConfigured()
+{
+    return Config::MQTT_CA_CERT[0] != '\0' &&
+           strstr(Config::MQTT_CA_CERT, "-----BEGIN CERTIFICATE-----") != nullptr &&
+           strstr(Config::MQTT_CA_CERT, "CHANGE_ME_") == nullptr;
+}
+
+static bool synchronizeClock()
+{
+    const uint32_t now = millis();
+    if (lastClockSyncAttemptMs && now - lastClockSyncAttemptMs < Config::MQTT_RECONNECT_INTERVAL_MS)
+        return clockReady;
+    lastClockSyncAttemptMs = now;
+    configTime(0, 0, Config::NTP_SERVER);
+    const uint32_t started = millis();
+    while (millis() - started < Config::NTP_SYNC_TIMEOUT_MS)
+    {
+        // Certificate validity checks require a plausible wall clock.
+        if (time(nullptr) >= 1704067200)
+        {
+            clockReady = true;
+            Logger::info("TIME", "System clock synchronized; TLS certificate date validation can proceed");
+            return true;
+        }
+        delay(250);
+    }
+    clockReady = false;
+    Logger::error("TIME", "NTP time unavailable; refusing TLS connection until certificate time can be validated");
+    return false;
 }
 
 static void configureOtaIfNeeded()
@@ -70,10 +182,20 @@ static void startWifiConnection()
 
 void masterMqttBegin()
 {
+    if (!mqttCaConfigured())
+    {
+        Logger::error("MQTT", "TLS CA certificate is missing; plaintext or insecure MQTT fallback is disabled");
+    }
+    else
+    {
+        mqttTlsClient.setCACert(Config::MQTT_CA_CERT);
+        mqttTlsClient.setTimeout(10000);
+    }
     mqttClient.setServer(Config::MQTT_HOST, Config::MQTT_PORT);
     mqttClient.setSocketTimeout(3);
     mqttClient.setKeepAlive(30);
-    mqttClient.setBufferSize(768);
+    mqttClient.setBufferSize(4096);
+    mqttClient.setCallback(handleMasterCommand);
     Logger::infof("MQTT", "Broker configured at %s:%u runtimeTopic=cg/v1/%s/%s/masters/%s/runtime/event",
                   Config::MQTT_HOST, static_cast<unsigned>(Config::MQTT_PORT),
                   Config::MQTT_SITE_ID, Config::MQTT_FLOOR_ID, Config::MASTER_DEVICE_ID);
@@ -94,6 +216,7 @@ void masterMqttBegin()
                       WiFi.localIP().toString().c_str(), WiFi.gatewayIP().toString().c_str(),
                       static_cast<unsigned>(WiFi.channel()));
         configureOtaIfNeeded();
+        clockReady = synchronizeClock();
     }
     else
     {
@@ -161,6 +284,11 @@ bool masterMqttPublishRuntimeFrame(const uint8_t *frame, size_t frameLength)
         Logger::warn("MQTT", "Malformed runtime frame not published");
         return false;
     }
+    if (isDeviceQuarantined(view.deviceId))
+    {
+        Logger::warnf("MQTT", "Runtime frame suppressed for quarantined device=%s", view.deviceId);
+        return false;
+    }
     if (!validTopicComponent(Config::MQTT_SITE_ID) || !validTopicComponent(Config::MQTT_FLOOR_ID) || !validTopicComponent(Config::MASTER_DEVICE_ID))
     {
         Logger::error("MQTT", "Set valid approved MQTT site, floor and Master IDs before forwarding runtime frames");
@@ -212,22 +340,41 @@ void masterMqttLoop()
     configureOtaIfNeeded();
     if (otaReady)
         ArduinoOTA.handle();
+    if (!clockReady && !synchronizeClock())
+        return;
 
     if (!mqttClient.connected() && now - lastMqttAttemptMs >= Config::MQTT_RECONNECT_INTERVAL_MS)
     {
         lastMqttAttemptMs = now;
-        Logger::infof("MQTT", "Connecting to %s:%u", Config::MQTT_HOST,
+        Logger::infof("MQTT", "Connecting to TLS broker %s:%u", Config::MQTT_HOST,
                       static_cast<unsigned>(Config::MQTT_PORT));
         if (!mqttCredentialsConfigured())
         {
-            Logger::error("MQTT", "Anonymous broker connections are disabled; configure unique Master credentials");
+            Logger::error("MQTT", "Anonymous broker connections are disabled; configure this Master's unique broker credentials");
+            return;
+        }
+        if (!mqttCaConfigured())
+        {
+            Logger::error("MQTT", "Broker TLS CA is not configured; refusing connection");
             return;
         }
         const bool connected = mqttClient.connect(Config::MQTT_CLIENT_ID,
                                                   Config::MQTT_USERNAME,
                                                   Config::MQTT_PASSWORD);
         if (connected)
-            Logger::info("MQTT", "Broker connection successful");
+        {
+            Logger::info("MQTT", "TLS broker connection authenticated successfully");
+            char commandTopic[256];
+            if (!buildMasterCommandTopic(commandTopic, sizeof(commandTopic)) || !mqttClient.subscribe(commandTopic, 1))
+            {
+                Logger::error("MQTT", "Could not subscribe to the assigned Master command topic; disconnecting");
+                mqttClient.disconnect();
+            }
+            else
+            {
+                Logger::info("MQTT", "Subscribed to assigned Master command topic for retained security snapshots");
+            }
+        }
         else
             Logger::errorf("MQTT", "Broker connection failed; PubSubClient state=%d", mqttClient.state());
     }

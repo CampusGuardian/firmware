@@ -3,19 +3,21 @@
 #include <stdint.h>
 #include <string.h>
 
-// EEPROM record v1 is ID-only (legacy/unprovisioned).
-// EEPROM record v2 contains ID/key/keyVersion. Record v3 adds a persistent boot counter.
+// v1: pending ID only; v2: ID/key/version; v3 adds persistent boot counter.
+// v4 adds a generation counter and is stored in two EEPROM slots for recoverable rotation.
 // The checksum detects accidental corruption only; it is NOT cryptographic protection.
 namespace CGIdentityRecord
 {
-    constexpr size_t kIdLength = 40; // Backend IDs are CG- + 32 uppercase hex chars.
+    constexpr size_t kIdLength = 40;
     constexpr size_t kKeyLength = 32;
-    constexpr size_t kV1RecordSize = 49; // magic[4], schema[1], id[40], checksum[4]
-    constexpr size_t kV2RecordSize = 85; // v2 + key[32] + keyVersion[4] + checksum[4]
-    constexpr size_t kRecordSize = 89;   // v3 + bootCounter[4]
+    constexpr size_t kV1RecordSize = 49;
+    constexpr size_t kV2RecordSize = 85;
+    constexpr size_t kV3RecordSize = 89;
+    constexpr size_t kV4RecordSize = 93;
     constexpr uint8_t kSchemaV1 = 1;
     constexpr uint8_t kSchemaV2 = 2;
     constexpr uint8_t kSchemaV3 = 3;
+    constexpr uint8_t kSchemaV4 = 4;
     constexpr uint8_t kMagic[4] = {'C', 'G', 'I', 'D'};
 
     inline uint32_t checksum(const uint8_t *data, size_t length)
@@ -76,26 +78,53 @@ namespace CGIdentityRecord
         memcpy(outId, id, kIdLength);
         return true;
     }
-    inline void encodeProvisioned(const char *id, const uint8_t key[kKeyLength],
-                                  uint32_t keyVersion, uint32_t bootCounter,
-                                  uint8_t out[kRecordSize])
+    inline void encodeProvisionedV4(const char *id, const uint8_t key[kKeyLength], uint32_t keyVersion,
+                                    uint32_t bootCounter, uint32_t generation, uint8_t out[kV4RecordSize])
     {
-        memset(out, 0, kRecordSize);
+        memset(out, 0, kV4RecordSize);
         memcpy(out, kMagic, 4);
-        out[4] = kSchemaV3;
+        out[4] = kSchemaV4;
         strncpy(reinterpret_cast<char *>(out + 5), id, kIdLength - 1);
-        memcpy(out + 5 + kIdLength, key, kKeyLength);
-        writeU32LE(out + 5 + kIdLength + kKeyLength, keyVersion);
-        writeU32LE(out + 5 + kIdLength + kKeyLength + 4, bootCounter);
-        writeU32LE(out + kRecordSize - 4, checksum(out, kRecordSize - 4));
+        const size_t keyOffset = 5 + kIdLength;
+        memcpy(out + keyOffset, key, kKeyLength);
+        writeU32LE(out + keyOffset + kKeyLength, keyVersion);
+        writeU32LE(out + keyOffset + kKeyLength + 4, bootCounter);
+        writeU32LE(out + keyOffset + kKeyLength + 8, generation);
+        writeU32LE(out + kV4RecordSize - 4, checksum(out, kV4RecordSize - 4));
+    }
+    inline bool decodeProvisionedV4(const uint8_t *in, size_t length, char outId[kIdLength],
+                                    uint8_t outKey[kKeyLength], uint32_t &keyVersion,
+                                    uint32_t &bootCounter, uint32_t &generation)
+    {
+        if (!in || length < kV4RecordSize || memcmp(in, kMagic, 4) != 0 || in[4] != kSchemaV4)
+            return false;
+        if (readU32LE(in + kV4RecordSize - 4) != checksum(in, kV4RecordSize - 4))
+            return false;
+        char id[kIdLength];
+        memcpy(id, in + 5, kIdLength);
+        if (!validId(id))
+            return false;
+        const size_t keyOffset = 5 + kIdLength;
+        uint8_t any = 0;
+        for (size_t i = 0; i < kKeyLength; ++i)
+            any |= in[keyOffset + i];
+        const uint32_t version = readU32LE(in + keyOffset + kKeyLength);
+        const uint32_t gen = readU32LE(in + keyOffset + kKeyLength + 8);
+        if (any == 0 || version == 0 || gen == 0)
+            return false;
+        memcpy(outId, id, kIdLength);
+        memcpy(outKey, in + keyOffset, kKeyLength);
+        keyVersion = version;
+        bootCounter = readU32LE(in + keyOffset + kKeyLength + 4);
+        generation = gen;
+        return true;
     }
     inline bool decodeProvisionedV3(const uint8_t *in, size_t length, char outId[kIdLength],
-                                    uint8_t outKey[kKeyLength], uint32_t &keyVersion,
-                                    uint32_t &bootCounter)
+                                    uint8_t outKey[kKeyLength], uint32_t &keyVersion, uint32_t &bootCounter)
     {
-        if (!in || length < kRecordSize || memcmp(in, kMagic, 4) != 0 || in[4] != kSchemaV3)
+        if (!in || length < kV3RecordSize || memcmp(in, kMagic, 4) != 0 || in[4] != kSchemaV3)
             return false;
-        if (readU32LE(in + kRecordSize - 4) != checksum(in, kRecordSize - 4))
+        if (readU32LE(in + kV3RecordSize - 4) != checksum(in, kV3RecordSize - 4))
             return false;
         char id[kIdLength];
         memcpy(id, in + 5, kIdLength);
