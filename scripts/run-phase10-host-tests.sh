@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+CXX="${CXX:-g++}"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+TESTS=(
+  test/identity/test_identity_record.cpp
+  test/identity/test_identity_store_rotation.cpp
+  test/protocol/test_codec.cpp
+  test/enrollment/test_enrollment_frame.cpp
+  test/enrollment/test_master_enrollment_relay.cpp
+  test/runtime/test_runtime_frame.cpp
+)
+for source in "${TESTS[@]}"; do
+  name="$(basename "$source" .cpp)"
+  "$CXX" -std=c++17 -Itest/host_stubs -Iinclude "$source" -lcrypto -o "$TMP_DIR/$name"
+  "$TMP_DIR/$name"
+done
+echo "All Phase 10 firmware host tests passed."
