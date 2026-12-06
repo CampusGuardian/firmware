@@ -84,8 +84,11 @@ namespace CGNodeProvisioning
         keyVersion = version;
         return true;
     }
+    using ExtraCommandHandler = bool (*)(const char *command);
+
     inline bool pollSerial(char *currentDeviceId, size_t idCapacity, uint8_t deviceKey[32],
-                           uint32_t &keyVersion, uint32_t &bootCounter, bool &hasDeviceKey)
+                           uint32_t &keyVersion, uint32_t &bootCounter, bool &hasDeviceKey,
+                           ExtraCommandHandler extraCommandHandler = nullptr)
     {
         static char line[160];
         static size_t used = 0;
@@ -132,6 +135,14 @@ namespace CGNodeProvisioning
                     Serial.println("CGPROV1|ERROR|INVALID_OR_ALREADY_PROVISIONED");
                 }
                 memset(newKey, 0, sizeof(newKey));
+            }
+            else if (!overflow && extraCommandHandler != nullptr &&
+                     strncmp(line, "CGPROFILE|", 10) == 0)
+            {
+                if (extraCommandHandler(line + 10))
+                    Serial.println("CGPROFILE|OK");
+                else
+                    Serial.println("CGPROFILE|ERROR|INVALID_OR_STORAGE_FAILURE");
             }
             used = 0;
             overflow = false;

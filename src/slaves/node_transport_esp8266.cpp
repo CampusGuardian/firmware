@@ -14,7 +14,8 @@ extern "C"
 #include "cg/node_provisioning.h"
 #include "cg/node_enrollment.h"
 #include "cg/runtime_frame.h"
-#include "cg/room_sensors.h"
+#include "cg/profile_manager.h"
+#include "cg/sensor_manager.h"
 
 namespace
 {
@@ -29,7 +30,7 @@ namespace
     uint32_t sequenceNumber = 0, lastHelloSequence = 0, lastRuntimeSequence = 0;
     uint32_t lastChannelSwitchMs = 0, lastSendMs = 0, lastAckMs = 0;
     bool paired = false, transportReady = false, otaReady = false;
-    CGRoomSensors::Readings roomReadings{-1.0f, -1.0f, 0, false, 0};
+    CGSensorManager::Sample sensorSample{};
     bool haveRoomReadings = false;
 
     bool sendHello()
@@ -148,6 +149,32 @@ namespace
             }
         }
     }
+
+    bool handleProfileCommand(const char *profileName)
+    {
+        if (!profileName)
+            return false;
+        CGProfile::Type requested;
+        if (strcmp(profileName, "ROOM") == 0)
+            requested = CGProfile::Type::Room;
+        else if (strcmp(profileName, "WATER") == 0)
+            requested = CGProfile::Type::Water;
+        else
+            return false;
+
+        // Persist and verify first. Only then activate the new sensor profile.
+        if (!CGProfileManager::set(requested))
+            return false;
+        if (!CGSensorManager::changeProfile(requested))
+        {
+            Serial.println("[ERROR]: Profile persisted but sensor manager failed to switch; reboot required");
+            return false;
+        }
+        haveRoomReadings = false;
+        Serial.printf("[INFO]: ACTIVE_PROFILE=%s (persisted; identity unchanged)\n",
+                      CGProfile::name(requested));
+        return true;
+    }
 }
 
 void nodeTransportBegin()
@@ -167,6 +194,23 @@ void nodeTransportBegin()
     Serial.printf("[INFO]: Persistent deviceId=%s identityState=%s keyVersion=%lu bootCounter=%lu\n", deviceId,
                   hasDeviceKey ? "PROVISIONED" : (identityResult == CGIdentityStore::Result::CreatedPending ? "PENDING_NEW" : "UNPROVISIONED"),
                   static_cast<unsigned long>(deviceKeyVersion), static_cast<unsigned long>(bootCounter));
+
+    const CGNodeConfig::Result profileResult = CGProfileManager::begin();
+    if (profileResult != CGNodeConfig::Result::Loaded &&
+        profileResult != CGNodeConfig::Result::CreatedDefault)
+    {
+        Serial.println("[ERROR]: Profile storage corrupt/unavailable; sensing transport disabled");
+        return;
+    }
+    if (!CGSensorManager::begin(CGProfileManager::current()))
+    {
+        Serial.println("[ERROR]: Could not initialize selected sensor profile");
+        return;
+    }
+    Serial.printf("[INFO]: ACTIVE_PROFILE=%s profileStorage=%s\n",
+                  CGProfile::name(CGProfileManager::current()),
+                  profileResult == CGNodeConfig::Result::CreatedDefault ? "DEFAULT_PERSISTED" : "LOADED");
+
     if (Config::NODE_OTA_MODE)
     {
         if (strncmp(Config::DEMO_WIFI_SSID, "CHANGE_ME_", 10) == 0 ||
@@ -228,7 +272,8 @@ void nodeTransportLoop()
 {
     if (otaReady)
         ArduinoOTA.handle();
-    if (CGNodeProvisioning::pollSerial(deviceId, sizeof(deviceId), deviceKey, deviceKeyVersion, bootCounter, hasDeviceKey))
+    if (CGNodeProvisioning::pollSerial(deviceId, sizeof(deviceId), deviceKey, deviceKeyVersion,
+                                       bootCounter, hasDeviceKey, handleProfileCommand))
     {
         paired = false;
         memset(masterMac, 0, sizeof(masterMac));
@@ -240,19 +285,26 @@ void nodeTransportLoop()
     if (!transportReady)
         return;
     const uint32_t now = millis();
-    if (CGRoomSensors::readIfDue(roomReadings))
+    if (CGSensorManager::readIfDue(sensorSample))
     {
-        haveRoomReadings = true;
-        if (roomReadings.dhtValid)
+        if (sensorSample.profile == CGProfile::Type::Room && sensorSample.roomUpdated)
         {
-            Serial.printf("[SENSOR] ROOM_SAMPLE tempC=%.1f humidityPct=%.1f mq135RawAdc=%u\n",
-                          roomReadings.temperatureC, roomReadings.humidityPct,
-                          static_cast<unsigned>(roomReadings.mq135RawAdc));
+            haveRoomReadings = true;
+            if (sensorSample.room.dhtValid)
+                Serial.printf("[SENSOR] ROOM_SAMPLE tempC=%.1f humidityPct=%.1f mq135RawAdc=%u\n",
+                              sensorSample.room.temperatureC, sensorSample.room.humidityPct,
+                              static_cast<unsigned>(sensorSample.room.mq135RawAdc));
+            else
+                Serial.printf("[SENSOR] ROOM_SAMPLE dht=INVALID tempC=-1 humidityPct=-1 mq135RawAdc=%u\n",
+                              static_cast<unsigned>(sensorSample.room.mq135RawAdc));
         }
-        else
+        else if (sensorSample.profile == CGProfile::Type::Water && sensorSample.waterUpdated)
         {
-            Serial.printf("[SENSOR] ROOM_SAMPLE dht=INVALID tempC=-1 humidityPct=-1 mq135RawAdc=%u\n",
-                          static_cast<unsigned>(roomReadings.mq135RawAdc));
+            Serial.printf("[SENSOR] WATER_SAMPLE flowLpm=%.3f totalLitres=%.3f pulses=%lu floatActive=%u lm393Active=%u\n",
+                          sensorSample.water.flowLitresPerMinute, sensorSample.water.totalLitres,
+                          static_cast<unsigned long>(sensorSample.water.totalPulses),
+                          sensorSample.water.floatActive ? 1u : 0u,
+                          sensorSample.water.lm393Active ? 1u : 0u);
         }
     }
     if (paired && now - lastAckMs > 20000)
@@ -287,15 +339,17 @@ void nodeTransportLoop()
         return;
     lastSendMs = now;
     CGProtocol::Packet packet{};
-    CGProtocol::initializePacket(packet, CGProtocol::kPacketTelemetry, deviceId, ++sequenceNumber, now);
-    // Authenticated runtime payload v1 maps the three float slots as:
-    // value1=temperatureC, value2=relativeHumidityPct, value3=MQ-135 raw ADC counts.
-    // A DHT11 failure is represented by -1.0 in both DHT slots; MQ-135 remains raw ADC.
-    if (haveRoomReadings)
+    const bool roomProfile = CGProfileManager::current() == CGProfile::Type::Room;
+    // Runtime frame v1 has only three untyped float slots. Room keeps its existing
+    // mapping. Water nodes send an authenticated heartbeat only until a typed
+    // profile-aware runtime payload is agreed with the Master/backend.
+    CGProtocol::initializePacket(packet, roomProfile ? CGProtocol::kPacketTelemetry : CGProtocol::kPacketHeartbeat,
+                                 deviceId, ++sequenceNumber, now);
+    if (roomProfile && haveRoomReadings)
     {
-        packet.value1 = roomReadings.temperatureC;
-        packet.value2 = roomReadings.humidityPct;
-        packet.value3 = static_cast<float>(roomReadings.mq135RawAdc);
+        packet.value1 = sensorSample.room.temperatureC;
+        packet.value2 = sensorSample.room.humidityPct;
+        packet.value3 = static_cast<float>(sensorSample.room.mq135RawAdc);
     }
     uint8_t frame[CGRuntimeFrame::kMaxFrameSize];
     size_t frameLength = 0;
@@ -310,8 +364,11 @@ void nodeTransportLoop()
     memset(frame, 0, sizeof(frame));
     if (result != 0)
         Serial.printf("[WARN]: Heartbeat enqueue failed=%d seq=%lu\n", result, static_cast<unsigned long>(packet.sequence));
-    else
+    else if (roomProfile)
         Serial.printf("[INFO]: AUTHENTICATED_ROOM_TELEMETRY_QUEUED seq=%lu tempC=%.1f humidityPct=%.1f mq135RawAdc=%.0f keyVersion=%lu\n",
                       static_cast<unsigned long>(packet.sequence), packet.value1, packet.value2, packet.value3,
                       static_cast<unsigned long>(deviceKeyVersion));
+    else
+        Serial.printf("[INFO]: AUTHENTICATED_WATER_HEARTBEAT_QUEUED seq=%lu (water readings remain local until typed protocol support)\n",
+                      static_cast<unsigned long>(packet.sequence));
 }

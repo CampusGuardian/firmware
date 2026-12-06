@@ -20,5 +20,6 @@ namespace CGWaterSensors
     };
 
     void begin();
+    void end();
     bool readIfDue(Readings &out);
 }

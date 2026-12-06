@@ -14,7 +14,12 @@ extern "C"
 namespace CGIdentityStore
 {
   constexpr size_t kSlotSize = 96;
-  constexpr size_t kEepromSize = kSlotSize * 2;
+  constexpr size_t kIdentityStorageSize = kSlotSize * 2;
+  // Reserve a separate 64-byte region for the persistent Room/Water profile.
+  // Existing identity slots remain at offsets 0 and 96.
+  constexpr size_t kProfileStorageOffset = kIdentityStorageSize;
+  constexpr size_t kProfileStorageSize = 64;
+  constexpr size_t kEepromSize = kIdentityStorageSize + kProfileStorageSize;
   enum class Result
   {
     Loaded,
@@ -219,7 +224,7 @@ namespace CGIdentityStore
       return Result::Loaded;
     }
     readAt(0, raw, CGIdentityRecord::kV3RecordSize);
-    uint8_t all[kEepromSize];
+    uint8_t all[kIdentityStorageSize];
     readAt(0, all, sizeof(all));
     if (CGIdentityRecord::decodePending(raw, sizeof(raw), outId))
     {
@@ -332,7 +337,7 @@ namespace CGIdentityStore
     }
     if ((pending || legacy) && strcmp(pendingId, deviceId) != 0)
       return false;
-    uint8_t all[kEepromSize];
+    uint8_t all[kIdentityStorageSize];
     readAt(0, all, sizeof(all));
     if (pending || legacy)
     {

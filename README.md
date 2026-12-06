@@ -45,3 +45,10 @@ Do not commit credentials. Copy `include/cg/secrets.example.h` to `include/cg/se
 ## Hour 4 — Water sensor bench integration
 
 A dedicated `water_sensor_test_esp8266` PlatformIO environment tests YF-S201 flow pulses, float switch state, and LM393 digital output. See `docs/HOUR4_WATER_SENSOR_INTEGRATION.md`. The default `generic_esp8266` target remains the Hour 3 Room firmware; unified runtime Room/Water profiles are not implemented yet.
+
+
+## Unified ESP8266 Room/Water profile (Hour 5)
+
+The `generic_esp8266` image supports persistent Room and Water profiles. It defaults to Room on first boot. Use the serial monitor at 115200 baud to send `CGPROFILE|ROOM` or `CGPROFILE|WATER`. See `docs/HOUR5_UNIFIED_NODE_PROFILES.md` for EEPROM layout, telemetry limitations, and validation steps.
+
+Water readings are currently sampled and logged locally. They are not yet forwarded as telemetry because authenticated runtime payload v1 has no typed profile discriminator; the node sends authenticated heartbeats while in Water mode.

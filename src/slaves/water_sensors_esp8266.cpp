@@ -22,7 +22,7 @@ namespace
     uint32_t lastSampleMs = 0;
     bool hasSampled = false;
 
-    void ICACHE_RAM_ATTR onFlowPulse()
+    void IRAM_ATTR onFlowPulse()
     {
         ++flowPulseCount;
         ++totalFlowPulseCount;
@@ -31,6 +31,16 @@ namespace
 
 namespace CGWaterSensors
 {
+    void end()
+    {
+        detachInterrupt(digitalPinToInterrupt(kFlowPulsePin));
+        noInterrupts();
+        flowPulseCount = 0;
+        totalFlowPulseCount = 0;
+        interrupts();
+        hasSampled = false;
+    }
+
     void begin()
     {
         pinMode(kFlowPulsePin, INPUT_PULLUP);
