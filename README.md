@@ -39,4 +39,4 @@ On macOS/Linux, the port is commonly `/dev/ttyUSB0` or `/dev/ttyACM0`.
 
 This is the initial compiling-oriented scaffold, not a finished field firmware release. Sensor pin assignments and sensor models must be confirmed against the approved BOM and wiring plan before enabling physical drivers. Wi-Fi credentials, MQTT broker settings, ESP-NOW pairing/security, node identity provisioning, and the final shared discovery/configuration protocol are deliberately not hard-coded yet.
 
-Do not commit credentials. Put local secrets in an ignored `include/secrets.h` or use PlatformIO build flags / CI secrets.
+Do not commit credentials. Copy `include/cg/secrets.example.h` to `include/cg/secrets.h` for local credentials. The real `include/cg/secrets.h` and `.env` files are excluded from distributable archives. Alternatively, use PlatformIO build flags / CI secrets.

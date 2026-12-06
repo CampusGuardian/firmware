@@ -13,9 +13,11 @@ TESTS=(
   test/enrollment/test_master_enrollment_relay.cpp
   test/runtime/test_runtime_frame.cpp
 )
+# Host-side HMAC-SHA256 is self-contained; no OpenSSL/Windows crypto
+# development library is required for the unit tests.
 for source in "${TESTS[@]}"; do
   name="$(basename "$source" .cpp)"
-  "$CXX" -std=c++17 -Itest/host_stubs -Iinclude "$source" -lcrypto -o "$TMP_DIR/$name"
+  "$CXX" -std=c++17 -Wall -Wextra -Werror -Itest/host_stubs -Iinclude "$source" -o "$TMP_DIR/$name"
   "$TMP_DIR/$name"
 done
 echo "All Phase 10 firmware host tests passed."
