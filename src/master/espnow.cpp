@@ -181,7 +181,10 @@ namespace
             return;
         const esp_err_t e = esp_now_send(mac, frame, n);
         if (e != ESP_OK)
-            Logger::warnf("ESPNOW", "Reply send failed: %d", int(e));
+            Logger::warnf("ESPNOW", "Reply enqueue failed type=%u seq=%lu error=%d",
+                          unsigned(type), static_cast<unsigned long>(sequence), int(e));
+        else
+            Logger::infof("ESPNOW", "REPLY_QUEUED type=%u seq=%lu", unsigned(type), static_cast<unsigned long>(sequence));
     }
     void handleDataSent(const uint8_t *mac, esp_now_send_status_t status)
     {
@@ -211,9 +214,14 @@ namespace
                 return;
             }
             if (!addPeer(mac))
+            {
+                Logger::warn("ESPNOW", "Could not register discovered node as ESP-NOW peer");
                 return;
+            }
             rememberPeer(mac, p.deviceId);
-            Logger::infof("ESPNOW", "Discovery HELLO device=%s (not authenticated)", p.deviceId);
+            Logger::infof("ESPNOW", "DISCOVERY_HELLO device=%s mac=%02X:%02X:%02X:%02X:%02X:%02X seq=%lu channel=%u (identity not authenticated)",
+                          p.deviceId, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                          static_cast<unsigned long>(p.sequence), unsigned(WiFi.channel()));
             sendReply(mac, CGProtocol::kPacketHelloAck, p.sequence);
             return;
         }
@@ -232,9 +240,13 @@ namespace
         // It validates frame structure and relays the original bytes; backend verification is authoritative.
         if (!enqueueFrame(data, static_cast<size_t>(len)))
         {
-            Logger::warn("ESPNOW", "Runtime queue full; authenticated frame dropped");
+            Logger::warn("ESPNOW", "Runtime queue full; frame dropped before backend relay");
             return;
         }
+        Logger::infof("ESPNOW", "RUNTIME_ENVELOPE_QUEUED device=%s seq=%lu keyVersion=%lu bootCounter=%lu bytes=%u; HMAC verification is delegated to backend",
+                      view.deviceId, static_cast<unsigned long>(view.sequence),
+                      static_cast<unsigned long>(view.keyVersion), static_cast<unsigned long>(view.bootCounter),
+                      static_cast<unsigned>(len));
         sendReply(mac, CGProtocol::kPacketAck, view.sequence);
     }
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
@@ -267,7 +279,10 @@ void masterEspNowBegin()
         return;
     }
     espNowReady = true;
-    Logger::infof("ESPNOW", "Master ready on channel %u", unsigned(WiFi.channel()));
+    uint8_t staMac[6] = {0};
+    WiFi.macAddress(staMac);
+    Logger::infof("ESPNOW", "MASTER_RADIO_READY channel=%u staMac=%02X:%02X:%02X:%02X:%02X:%02X",
+                  unsigned(WiFi.channel()), staMac[0], staMac[1], staMac[2], staMac[3], staMac[4], staMac[5]);
 }
 void masterEspNowLoop()
 {

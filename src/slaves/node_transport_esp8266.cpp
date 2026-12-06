@@ -14,6 +14,7 @@ extern "C"
 #include "cg/node_provisioning.h"
 #include "cg/node_enrollment.h"
 #include "cg/runtime_frame.h"
+#include "cg/room_sensors.h"
 
 namespace
 {
@@ -25,10 +26,13 @@ namespace
     bool hasDeviceKey = false;
     uint8_t masterMac[6] = {0};
     uint8_t scanChannel = Config::ESPNOW_SCAN_CHANNEL_MIN;
-    uint32_t sequenceNumber = 0, lastChannelSwitchMs = 0, lastSendMs = 0, lastAckMs = 0;
+    uint32_t sequenceNumber = 0, lastHelloSequence = 0, lastRuntimeSequence = 0;
+    uint32_t lastChannelSwitchMs = 0, lastSendMs = 0, lastAckMs = 0;
     bool paired = false, transportReady = false, otaReady = false;
+    CGRoomSensors::Readings roomReadings{-1.0f, -1.0f, 0, false, 0};
+    bool haveRoomReadings = false;
 
-    void sendHello()
+    bool sendHello()
     {
         CGProtocol::Packet packet{};
         CGProtocol::initializePacket(packet, CGProtocol::kPacketHello, deviceId, ++sequenceNumber, millis());
@@ -37,12 +41,21 @@ namespace
         if (!CGProtocol::encodePacket(packet, frame, sizeof(frame), frameLength) || frameLength > 250)
         {
             Serial.println("[ERROR]: Could not encode HELLO frame");
-            return;
+            return false;
         }
+        lastHelloSequence = 0; // Invalidate any previous HELLO before attempting a new channel transmission.
         const int result = esp_now_send(const_cast<uint8_t *>(CGProtocol::kBroadcastMac),
                                         frame, static_cast<uint8_t>(frameLength));
         if (result != 0)
-            Serial.printf("[WARN]: HELLO send returned %d on channel %u\n", result, scanChannel);
+        {
+            Serial.printf("[WARN]: HELLO enqueue failed=%d channel=%u seq=%lu\n",
+                          result, scanChannel, static_cast<unsigned long>(packet.sequence));
+            return false;
+        }
+        lastHelloSequence = packet.sequence;
+        Serial.printf("[DEBUG]: HELLO queued channel=%u seq=%lu\n",
+                      scanChannel, static_cast<unsigned long>(lastHelloSequence));
+        return true;
     }
     void setScanChannel(uint8_t channel)
     {
@@ -50,6 +63,8 @@ namespace
             return;
         wifi_set_channel(channel);
         scanChannel = channel;
+        delay(10); // Allow the ESP8266 radio to settle before transmitting on the new channel.
+        Serial.printf("[INFO]: Discovery scan switched to channel %u\n", scanChannel);
         sendHello();
         lastChannelSwitchMs = millis();
     }
@@ -94,6 +109,18 @@ namespace
         const auto *packet = &decoded;
         if (packet->packetType == CGProtocol::kPacketHelloAck)
         {
+            // Pair only with the configured Master identity and the HELLO currently in flight.
+            if (strcmp(packet->deviceId, CGProtocol::kMasterDeviceId) != 0 ||
+                packet->sequence != lastHelloSequence || lastHelloSequence == 0)
+            {
+                Serial.println("[WARN]: Ignored HELLO_ACK with unexpected Master ID or stale sequence");
+                return;
+            }
+            if (paired && memcmp(mac, masterMac, sizeof(masterMac)) != 0)
+            {
+                Serial.println("[WARN]: Ignored HELLO_ACK from a different Master MAC while paired");
+                return;
+            }
             memcpy(masterMac, mac, sizeof(masterMac));
             if (esp_now_is_peer_exist(masterMac) == 0 &&
                 esp_now_add_peer(masterMac, ESP_NOW_ROLE_COMBO, 0, nullptr, 0) != 0)
@@ -102,16 +129,23 @@ namespace
                 return;
             }
             if (!paired)
-                Serial.printf("[INFO]: PAIRED with Master %02X:%02X:%02X:%02X:%02X:%02X (%s) on channel %u\n",
-                              masterMac[0], masterMac[1], masterMac[2], masterMac[3], masterMac[4], masterMac[5],
-                              packet->deviceId, scanChannel);
+                Serial.printf("[INFO]: PAIRED masterId=%s mac=%02X:%02X:%02X:%02X:%02X:%02X channel=%u helloSeq=%lu\n",
+                              packet->deviceId, masterMac[0], masterMac[1], masterMac[2], masterMac[3], masterMac[4], masterMac[5],
+                              scanChannel, static_cast<unsigned long>(packet->sequence));
             paired = true;
             lastAckMs = millis();
         }
-        else if (packet->packetType == CGProtocol::kPacketAck && packet->sequence == sequenceNumber)
+        else if (packet->packetType == CGProtocol::kPacketAck)
         {
-            lastAckMs = millis();
-            Serial.printf("[INFO]: Application ACK seq=%lu\n", static_cast<unsigned long>(packet->sequence));
+            if (!paired || memcmp(mac, masterMac, sizeof(masterMac)) != 0 ||
+                strcmp(packet->deviceId, CGProtocol::kMasterDeviceId) != 0)
+                return;
+            if (lastRuntimeSequence != 0 && packet->sequence == lastRuntimeSequence)
+            {
+                lastAckMs = millis();
+                Serial.printf("[INFO]: MASTER_APP_ACK runtimeSeq=%lu\n",
+                              static_cast<unsigned long>(packet->sequence));
+            }
         }
     }
 }
@@ -119,6 +153,7 @@ namespace
 void nodeTransportBegin()
 {
     WiFi.mode(WIFI_STA);
+    wifi_set_sleep_type(NONE_SLEEP_T); // Reduce missed ESP-NOW windows during channel scanning.
     const CGIdentityStore::Result identityResult = CGIdentityStore::begin(
         deviceId, sizeof(deviceId), deviceKey, deviceKeyVersion, bootCounter);
     hasDeviceKey = identityResult == CGIdentityStore::Result::Loaded;
@@ -129,9 +164,9 @@ void nodeTransportBegin()
         Serial.println("[ERROR]: Persistent device identity is corrupt/unavailable; transport disabled (no automatic identity replacement)");
         return;
     }
-    Serial.printf("[INFO]: Persistent deviceId=%s identityState=%s keyVersion=%lu\n", deviceId,
+    Serial.printf("[INFO]: Persistent deviceId=%s identityState=%s keyVersion=%lu bootCounter=%lu\n", deviceId,
                   hasDeviceKey ? "PROVISIONED" : (identityResult == CGIdentityStore::Result::CreatedPending ? "PENDING_NEW" : "UNPROVISIONED"),
-                  static_cast<unsigned long>(deviceKeyVersion));
+                  static_cast<unsigned long>(deviceKeyVersion), static_cast<unsigned long>(bootCounter));
     if (Config::NODE_OTA_MODE)
     {
         if (strncmp(Config::DEMO_WIFI_SSID, "CHANGE_ME_", 10) == 0 ||
@@ -182,7 +217,9 @@ void nodeTransportBegin()
         return;
     }
     transportReady = true;
-    Serial.printf("[INFO]: ESP8266 node=%s; discovery scan starting at channel %u\n", deviceId, scanChannel);
+    Serial.printf("[INFO]: ESP8266 node=%s; discovery scan starting at channel %u (range %u-%u, dwell %lu ms)\n",
+                  deviceId, scanChannel, Config::ESPNOW_SCAN_CHANNEL_MIN, Config::ESPNOW_SCAN_CHANNEL_MAX,
+                  static_cast<unsigned long>(Config::ESPNOW_SCAN_DWELL_MS));
     sendHello();
     lastChannelSwitchMs = millis();
 }
@@ -203,6 +240,21 @@ void nodeTransportLoop()
     if (!transportReady)
         return;
     const uint32_t now = millis();
+    if (CGRoomSensors::readIfDue(roomReadings))
+    {
+        haveRoomReadings = true;
+        if (roomReadings.dhtValid)
+        {
+            Serial.printf("[SENSOR] ROOM_SAMPLE tempC=%.1f humidityPct=%.1f mq135RawAdc=%u\n",
+                          roomReadings.temperatureC, roomReadings.humidityPct,
+                          static_cast<unsigned>(roomReadings.mq135RawAdc));
+        }
+        else
+        {
+            Serial.printf("[SENSOR] ROOM_SAMPLE dht=INVALID tempC=-1 humidityPct=-1 mq135RawAdc=%u\n",
+                          static_cast<unsigned>(roomReadings.mq135RawAdc));
+        }
+    }
     if (paired && now - lastAckMs > 20000)
     {
         Serial.println("[WARN]: Master ACK timeout; restarting channel discovery");
@@ -235,7 +287,16 @@ void nodeTransportLoop()
         return;
     lastSendMs = now;
     CGProtocol::Packet packet{};
-    CGProtocol::initializePacket(packet, CGProtocol::kPacketHeartbeat, deviceId, ++sequenceNumber, now);
+    CGProtocol::initializePacket(packet, CGProtocol::kPacketTelemetry, deviceId, ++sequenceNumber, now);
+    // Authenticated runtime payload v1 maps the three float slots as:
+    // value1=temperatureC, value2=relativeHumidityPct, value3=MQ-135 raw ADC counts.
+    // A DHT11 failure is represented by -1.0 in both DHT slots; MQ-135 remains raw ADC.
+    if (haveRoomReadings)
+    {
+        packet.value1 = roomReadings.temperatureC;
+        packet.value2 = roomReadings.humidityPct;
+        packet.value3 = static_cast<float>(roomReadings.mq135RawAdc);
+    }
     uint8_t frame[CGRuntimeFrame::kMaxFrameSize];
     size_t frameLength = 0;
     if (!CGRuntimeFrame::encode(packet, bootId, bootCounter, deviceKeyVersion, deviceKey,
@@ -244,8 +305,13 @@ void nodeTransportLoop()
         Serial.println("[ERROR]: Could not authenticate runtime frame");
         return;
     }
+    lastRuntimeSequence = packet.sequence;
     const int result = esp_now_send(masterMac, frame, static_cast<uint8_t>(frameLength));
     memset(frame, 0, sizeof(frame));
     if (result != 0)
-        Serial.printf("[WARN]: Heartbeat send returned %d\n", result);
+        Serial.printf("[WARN]: Heartbeat enqueue failed=%d seq=%lu\n", result, static_cast<unsigned long>(packet.sequence));
+    else
+        Serial.printf("[INFO]: AUTHENTICATED_ROOM_TELEMETRY_QUEUED seq=%lu tempC=%.1f humidityPct=%.1f mq135RawAdc=%.0f keyVersion=%lu\n",
+                      static_cast<unsigned long>(packet.sequence), packet.value1, packet.value2, packet.value3,
+                      static_cast<unsigned long>(deviceKeyVersion));
 }
