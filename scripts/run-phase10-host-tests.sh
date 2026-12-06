@@ -12,6 +12,7 @@ TESTS=(
   test/enrollment/test_enrollment_frame.cpp
   test/enrollment/test_master_enrollment_relay.cpp
   test/runtime/test_runtime_frame.cpp
+  test/water/test_water_sensor_math.cpp
 )
 # Host-side HMAC-SHA256 is self-contained; no OpenSSL/Windows crypto
 # development library is required for the unit tests.
