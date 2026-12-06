@@ -6,6 +6,8 @@
 #include <cstring>
 #include "cg/espnow_protocol.h"
 #include "cg/runtime_frame.h"
+#include "cg/enrollment_frame.h"
+#include "cg/master_enrollment_relay.h"
 #include "cg/logger.h"
 
 namespace

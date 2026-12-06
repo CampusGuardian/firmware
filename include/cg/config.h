@@ -31,6 +31,11 @@ namespace Config
     // Verify with ipconfig and change this if your adapter uses another address.
     constexpr char MQTT_HOST[] = "192.168.137.1";
     constexpr uint16_t MQTT_PORT = 1883;
+    // Leave empty until a trusted broker CA certificate is configured.
+    // The Master intentionally refuses an insecure plaintext MQTT fallback.
+    constexpr char MQTT_CA_CERT[] = "";
+    constexpr char NTP_SERVER[] = "pool.ntp.org";
+    constexpr uint32_t NTP_SYNC_TIMEOUT_MS = 15000;
     constexpr const char *MQTT_USERNAME = CGSecrets::MQTT_USERNAME;
     constexpr const char *MQTT_PASSWORD = CGSecrets::MQTT_PASSWORD;
     constexpr char MASTER_DEVICE_ID[] = "CG-MASTER-00001";

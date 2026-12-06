@@ -10,6 +10,7 @@
 #include "cg/logger.h"
 #include "cg/espnow_protocol.h"
 #include "cg/runtime_frame.h"
+#include "cg/enrollment_frame.h"
 
 bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &challenge, uint32_t expiresAtUnix);
 static WiFiClientSecure mqttTlsClient;
@@ -23,6 +24,9 @@ static uint32_t lastClockSyncAttemptMs = 0;
 static char quarantinedDeviceIds[64][40] = {{0}};
 static char nextQuarantineDeviceIds[64][40] = {{0}};
 static size_t quarantinedDeviceCount = 0;
+
+static bool buildMasterCommandTopic(char *out, size_t capacity);
+static bool validTopicComponent(const char *value);
 
 static bool validDeviceIdText(const char *id)
 {

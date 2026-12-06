@@ -4,6 +4,7 @@
 #include "cg/logger.h"
 #include "cg/espnow_protocol.h"
 #include "cg/runtime_frame.h"
+#include "cg/enrollment_frame.h"
 
 void masterEspNowBegin();
 void masterEspNowLoop();

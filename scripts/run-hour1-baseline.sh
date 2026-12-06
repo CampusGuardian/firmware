@@ -9,17 +9,17 @@ bash scripts/run-phase10-host-tests.sh
 bash scripts/test_identity_store_host.sh
 
 printf '\n[2/3] Python utility syntax\n'
-# if command -v python3 >/dev/null 2>&1; then
-#   PYTHON_CMD=python3
-# elif command -v python >/dev/null 2>&1; then
-#   PYTHON_CMD=python
-# else
-#   printf 'SKIPPED: Python 3 is not installed or not on PATH.\n'
-#   printf 'Install Python 3 and ensure the python command is available.\n'
-#   exit 1
-# fi
-python -m py_compile scripts/provision_node.py
-printf 'Provisioning utility syntax check passed using %s.\n' "python"
+if command -v python3 >/dev/null 2>&1; then
+  PYTHON_CMD=python3
+elif command -v python >/dev/null 2>&1; then
+  PYTHON_CMD=python
+else
+  printf 'SKIPPED: Python 3 is not installed or not on PATH.\n'
+  printf 'Install Python 3 and ensure the python command is available.\n'
+  exit 1
+fi
+"$PYTHON_CMD" -m py_compile scripts/provision_node.py
+printf 'Provisioning utility syntax check passed using %s.\n' "$PYTHON_CMD"
 
 printf '\n[3/3] Embedded board builds\n'
 if command -v pio >/dev/null 2>&1; then
