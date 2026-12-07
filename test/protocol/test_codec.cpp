@@ -73,6 +73,24 @@ static void testRejectsMalformedFrames()
     assert(!CGProtocol::decodePacket(bad, sizeof(bad), decoded));
 }
 
+static void testConnectivityPingPongTypes()
+{
+    const uint8_t types[] = {CGProtocol::kPacketPing, CGProtocol::kPacketPong};
+    for (uint8_t type : types)
+    {
+        CGProtocol::Packet source{};
+        CGProtocol::initializePacket(source, type, "CG-PEND-TEST", 42, 1234);
+        uint8_t frame[CGProtocol::kFrameSize] = {};
+        size_t written = 0;
+        assert(CGProtocol::encodePacket(source, frame, sizeof(frame), written));
+        CGProtocol::Packet decoded{};
+        assert(CGProtocol::decodePacket(frame, written, decoded));
+        assert(decoded.packetType == type);
+        assert(decoded.sequence == 42);
+        assert(std::strcmp(decoded.deviceId, "CG-PEND-TEST") == 0);
+    }
+}
+
 static void testEncodeGuards()
 {
     CGProtocol::Packet packet{};
@@ -93,6 +111,7 @@ int main()
     testRoundTripAndGoldenBytes();
     testRejectsMalformedFrames();
     testEncodeGuards();
+    testConnectivityPingPongTypes();
     std::puts("PASS: Campus Guardian ESP-NOW codec tests");
     return 0;
 }

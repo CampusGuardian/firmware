@@ -44,19 +44,73 @@ namespace
     portMUX_TYPE pendingMux = portMUX_INITIALIZER_UNLOCKED;
     bool espNowReady = false;
     uint32_t lastInitAttemptMs = 0;
+    uint8_t lastRadioChannel = 0;
 
     bool addPeer(const uint8_t *mac)
     {
         if (!mac)
             return false;
-        if (esp_now_is_peer_exist(mac))
+        const uint8_t channel = WiFi.channel();
+        if (channel == 0)
+        {
+            Logger::warn("ESPNOW", "Cannot register peer while station channel is unknown");
+            return false;
+        }
+
+        esp_now_peer_info_t desired{};
+        memcpy(desired.peer_addr, mac, 6);
+        desired.channel = channel;
+        desired.ifidx = WIFI_IF_STA;
+        desired.encrypt = false;
+
+        esp_now_peer_info_t current{};
+        const esp_err_t getResult = esp_now_get_peer(mac, &current);
+        const bool exists = (getResult == ESP_OK);
+        if (exists && current.channel == desired.channel && current.ifidx == desired.ifidx &&
+            current.encrypt == desired.encrypt)
             return true;
-        esp_now_peer_info_t p{};
-        memcpy(p.peer_addr, mac, 6);
-        p.channel = 0;
-        p.ifidx = WIFI_IF_STA;
-        p.encrypt = false;
-        return esp_now_add_peer(&p) == ESP_OK;
+
+        if (exists)
+        {
+            const esp_err_t removeResult = esp_now_del_peer(mac);
+            Logger::warnf("ESPNOW", "PEER_REFRESH_DELETE_RESULT=%d oldChannel=%u oldIfidx=%u newChannel=%u",
+                          int(removeResult), unsigned(current.channel), unsigned(current.ifidx), unsigned(channel));
+            if (removeResult != ESP_OK && esp_now_is_peer_exist(mac))
+                return false;
+        }
+
+        const esp_err_t result = esp_now_add_peer(&desired);
+        esp_now_peer_info_t verified{};
+        const esp_err_t verifyResult = esp_now_get_peer(mac, &verified);
+        const bool verifiedExists = (verifyResult == ESP_OK);
+        Logger::infof("ESPNOW", "PEER_ADD_RESULT=%d verifyResult=%d channel=%u ifidx=STA existsAfter=%u verifiedChannel=%u verifiedIfidx=%u",
+                      int(result), int(verifyResult), unsigned(channel), unsigned(verifiedExists),
+                      unsigned(verifiedExists ? verified.channel : 0),
+                      unsigned(verifiedExists ? verified.ifidx : 0));
+        return result == ESP_OK && verifiedExists && verified.channel == desired.channel &&
+               verified.ifidx == desired.ifidx && verified.encrypt == desired.encrypt;
+    }
+
+    void refreshDiscoveredPeersForCurrentChannel()
+    {
+        const uint8_t channel = WiFi.channel();
+        if (channel == 0 || channel == lastRadioChannel)
+            return;
+        lastRadioChannel = channel;
+        uint8_t macs[kPeerCapacity][6]{};
+        size_t count = 0;
+        portENTER_CRITICAL(&peerMux);
+        for (size_t i = 0; i < kPeerCapacity; ++i)
+            if (peers[i].used && count < kPeerCapacity)
+                memcpy(macs[count++], peers[i].mac, 6);
+        portEXIT_CRITICAL(&peerMux);
+        Logger::warnf("ESPNOW", "RADIO_CHANNEL_CHANGED channel=%u refreshingPeers=%u",
+                      unsigned(channel), unsigned(count));
+        for (size_t i = 0; i < count; ++i)
+            if (!addPeer(macs[i]))
+                Logger::errorf("ESPNOW", "PEER_REFRESH_FAILED channel=%u mac=%02X:%02X:%02X:%02X:%02X:%02X",
+                               unsigned(channel), macs[i][0], macs[i][1], macs[i][2],
+                               macs[i][3], macs[i][4], macs[i][5]);
     }
     void rememberPeer(const uint8_t *mac, const char *deviceId)
     {
@@ -180,6 +234,8 @@ namespace
         if (!CGProtocol::encodePacket(p, frame, sizeof(frame), n))
             return;
         const esp_err_t e = esp_now_send(mac, frame, n);
+        Logger::infof("ESPNOW", "REPLY_SEND_CALL_RESULT=%d channel=%u type=%u seq=%lu",
+                      int(e), unsigned(WiFi.channel()), unsigned(type), static_cast<unsigned long>(sequence));
         if (e != ESP_OK)
             Logger::warnf("ESPNOW", "Reply enqueue failed type=%u seq=%lu error=%d",
                           unsigned(type), static_cast<unsigned long>(sequence), int(e));
@@ -188,8 +244,10 @@ namespace
     }
     void handleDataSent(const uint8_t *mac, esp_now_send_status_t status)
     {
-        if (status != ESP_NOW_SEND_SUCCESS && mac)
-            Logger::warnf("ESPNOW", "Send failed to %02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        if (mac)
+            Logger::infof("ESPNOW", "TX_STATUS=%s mac=%02X:%02X:%02X:%02X:%02X:%02X",
+                          status == ESP_NOW_SEND_SUCCESS ? "SUCCESS" : "FAIL",
+                          mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     }
     void handleDataReceived(const uint8_t *mac, const uint8_t *data, int len)
     {
@@ -206,6 +264,19 @@ namespace
             if (!CGProtocol::decodePacket(data, static_cast<size_t>(len), p))
             {
                 Logger::warn("ESPNOW", "Malformed discovery frame rejected");
+                return;
+            }
+            if (p.packetType == CGProtocol::kPacketPing)
+            {
+                if (!esp_now_is_peer_exist(mac) || !isDiscoveredPeer(mac, p.deviceId))
+                {
+                    Logger::warnf("ESPNOW", "Connectivity PING rejected from undiscovered peer device=%s", p.deviceId);
+                    return;
+                }
+                Logger::infof("ESPNOW", "CONNECTIVITY_PING_RX device=%s seq=%lu channel=%u source=%02X:%02X:%02X:%02X:%02X:%02X",
+                              p.deviceId, static_cast<unsigned long>(p.sequence), unsigned(WiFi.channel()),
+                              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+                sendReply(mac, CGProtocol::kPacketPong, p.sequence);
                 return;
             }
             if (p.packetType != CGProtocol::kPacketHello)
@@ -281,13 +352,16 @@ void masterEspNowBegin()
     espNowReady = true;
     uint8_t staMac[6] = {0};
     WiFi.macAddress(staMac);
+    lastRadioChannel = WiFi.channel();
     Logger::infof("ESPNOW", "MASTER_RADIO_READY channel=%u staMac=%02X:%02X:%02X:%02X:%02X:%02X",
-                  unsigned(WiFi.channel()), staMac[0], staMac[1], staMac[2], staMac[3], staMac[4], staMac[5]);
+                  unsigned(lastRadioChannel), staMac[0], staMac[1], staMac[2], staMac[3], staMac[4], staMac[5]);
 }
 void masterEspNowLoop()
 {
     if (!espNowReady)
         masterEspNowBegin();
+    else if (WiFi.status() == WL_CONNECTED)
+        refreshDiscoveredPeersForCurrentChannel();
 }
 bool masterEspNowPeekFrame(uint8_t *out, size_t capacity, size_t &length)
 {

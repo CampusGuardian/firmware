@@ -28,7 +28,10 @@ namespace
     uint8_t masterMac[6] = {0};
     uint8_t scanChannel = Config::ESPNOW_SCAN_CHANNEL_MIN;
     uint32_t sequenceNumber = 0, lastHelloSequence = 0, lastRuntimeSequence = 0;
-    uint32_t lastChannelSwitchMs = 0, lastSendMs = 0, lastAckMs = 0;
+    uint32_t lastChannelSwitchMs = 0, lastSendMs = 0;
+    uint32_t lastConnectivityPingMs = 0, lastConnectivityPongMs = 0;
+    uint32_t lastConnectivityPingSequence = 0;
+    bool connectivityPingOutstanding = false;
     bool paired = false, transportReady = false, otaReady = false;
     CGSensorManager::Sample sensorSample{};
     bool haveRoomReadings = false;
@@ -58,27 +61,78 @@ namespace
                       scanChannel, static_cast<unsigned long>(lastHelloSequence));
         return true;
     }
+    bool sendConnectivityPing()
+    {
+        if (!paired)
+            return false;
+        CGProtocol::Packet packet{};
+        CGProtocol::initializePacket(packet, CGProtocol::kPacketPing, deviceId, ++sequenceNumber, millis());
+        uint8_t frame[CGProtocol::kFrameSize];
+        size_t frameLength = 0;
+        if (!CGProtocol::encodePacket(packet, frame, sizeof(frame), frameLength))
+            return false;
+        const uint8_t actualChannel = wifi_get_channel();
+        Serial.printf("[DEBUG]: PING_PRECHECK expectedChannel=%u actualChannel=%u peerExists=%u\n",
+                      scanChannel, actualChannel, esp_now_is_peer_exist(masterMac));
+        if (actualChannel != scanChannel)
+        {
+            const bool changed = wifi_set_channel(scanChannel);
+            delay(10);
+            Serial.printf("[WARN]: PING_CHANNEL_CORRECTED setResult=%u actualChannel=%u\n",
+                          changed ? 1u : 0u, wifi_get_channel());
+        }
+        // Alternate unicast and broadcast PINGs. Broadcast PINGs isolate the receive path
+        // from unicast peer-table/channel configuration; the Master still replies by unicast.
+        const bool broadcastDiagnostic = (packet.sequence % 2u) == 0u;
+        uint8_t *destination = broadcastDiagnostic
+                                  ? const_cast<uint8_t *>(CGProtocol::kBroadcastMac)
+                                  : masterMac;
+        const int result = esp_now_send(destination, frame, static_cast<uint8_t>(frameLength));
+        if (result != 0)
+        {
+            lastConnectivityPingMs = millis(); // Throttle immediate enqueue retries.
+            Serial.printf("[ERROR]: CONNECTIVITY_PING_ENQUEUE_FAIL=%d mode=%s seq=%lu channel=%u peerExists=%u\n",
+                          result, broadcastDiagnostic ? "BROADCAST_DIAGNOSTIC" : "UNICAST",
+                          static_cast<unsigned long>(packet.sequence), wifi_get_channel(),
+                          esp_now_is_peer_exist(masterMac));
+            return false;
+        }
+        lastConnectivityPingSequence = packet.sequence;
+        lastConnectivityPingMs = millis();
+        connectivityPingOutstanding = true;
+        Serial.printf("[INFO]: CONNECTIVITY_PING_TX mode=%s seq=%lu channel=%u\n",
+                      broadcastDiagnostic ? "BROADCAST_DIAGNOSTIC" : "UNICAST",
+                      static_cast<unsigned long>(packet.sequence), scanChannel);
+        return true;
+    }
+
     void setScanChannel(uint8_t channel)
     {
         if (channel < Config::ESPNOW_SCAN_CHANNEL_MIN || channel > Config::ESPNOW_SCAN_CHANNEL_MAX)
             return;
-        wifi_set_channel(channel);
-        scanChannel = channel;
+        const bool setOk = wifi_set_channel(channel);
         delay(10); // Allow the ESP8266 radio to settle before transmitting on the new channel.
+        const uint8_t actualChannel = wifi_get_channel();
+        Serial.printf("[INFO]: CHANNEL_SET requested=%u result=%u actual=%u\n",
+                      channel, setOk ? 1u : 0u, actualChannel);
+        if (!setOk || actualChannel != channel)
+        {
+            Serial.println("[ERROR]: Radio channel change did not take effect; HELLO suppressed");
+            return;
+        }
+        scanChannel = channel;
         Serial.printf("[INFO]: Discovery scan switched to channel %u\n", scanChannel);
         sendHello();
         lastChannelSwitchMs = millis();
     }
     void onDataSent(uint8_t *mac, uint8_t status)
     {
-        if (status != 0)
-        {
-            if (mac)
-                Serial.printf("[WARN]: ESP-NOW send status FAIL to %02X:%02X:%02X:%02X:%02X:%02X\n",
-                              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-            else
-                Serial.println("[WARN]: ESP-NOW send status FAIL");
-        }
+        if (mac)
+            Serial.printf("[INFO]: ESP-NOW TX_STATUS=%s statusCode=%u channel=%u to %02X:%02X:%02X:%02X:%02X:%02X\n",
+                          status == 0 ? "SUCCESS" : "FAIL", status, wifi_get_channel(),
+                          mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        else
+            Serial.printf("[INFO]: ESP-NOW TX_STATUS=%s\n", status == 0 ? "SUCCESS" : "FAIL");
     }
     void onDataReceived(uint8_t *mac, uint8_t *data, uint8_t len)
     {
@@ -122,11 +176,42 @@ namespace
                 Serial.println("[WARN]: Ignored HELLO_ACK from a different Master MAC while paired");
                 return;
             }
-            memcpy(masterMac, mac, sizeof(masterMac));
-            if (esp_now_is_peer_exist(masterMac) == 0 &&
-                esp_now_add_peer(masterMac, ESP_NOW_ROLE_COMBO, 0, nullptr, 0) != 0)
+            const uint8_t actualChannel = wifi_get_channel();
+            Serial.printf("[DEBUG]: MASTER_PEER_ADD_BEGIN channel=%u actualChannel=%u role=COMBO\n",
+                          scanChannel, actualChannel);
+            if (actualChannel != scanChannel)
             {
-                Serial.println("[ERROR]: Could not add discovered Master peer");
+                const bool changed = wifi_set_channel(scanChannel);
+                delay(10);
+                Serial.printf("[WARN]: MASTER_PEER_CHANNEL_CORRECTED setResult=%u actualChannel=%u\n",
+                              changed ? 1u : 0u, wifi_get_channel());
+            }
+            if (wifi_get_channel() != scanChannel)
+            {
+                Serial.println("[ERROR]: Master peer not registered because radio channel is incorrect");
+                return;
+            }
+            memcpy(masterMac, mac, sizeof(masterMac));
+            const int peerExists = esp_now_is_peer_exist(masterMac);
+            int peerDeleteResult = 0;
+            if (peerExists)
+            {
+                peerDeleteResult = esp_now_del_peer(masterMac);
+                Serial.printf("[INFO]: MASTER_PEER_REFRESH_DELETE_RESULT=%d existsAfterDelete=%d\n",
+                              peerDeleteResult, esp_now_is_peer_exist(masterMac));
+                if (peerDeleteResult != 0 && esp_now_is_peer_exist(masterMac) != 0)
+                {
+                    Serial.println("[ERROR]: Could not remove stale Master peer; refusing to reuse its configuration");
+                    return;
+                }
+            }
+            const int peerAddResult = esp_now_add_peer(masterMac, ESP_NOW_ROLE_COMBO, scanChannel, nullptr, 0);
+            const int peerExistsAfter = esp_now_is_peer_exist(masterMac);
+            Serial.printf("[INFO]: MASTER_PEER_REFRESH_RESULT existsBefore=%d deleteResult=%d addResult=%d channel=%u existsAfter=%d\n",
+                          peerExists, peerDeleteResult, peerAddResult, scanChannel, peerExistsAfter);
+            if (peerAddResult != 0 || peerExistsAfter == 0)
+            {
+                Serial.println("[ERROR]: Could not add/verify refreshed Master peer");
                 return;
             }
             if (!paired)
@@ -134,7 +219,30 @@ namespace
                               packet->deviceId, masterMac[0], masterMac[1], masterMac[2], masterMac[3], masterMac[4], masterMac[5],
                               scanChannel, static_cast<unsigned long>(packet->sequence));
             paired = true;
-            lastAckMs = millis();
+            lastConnectivityPongMs = millis();
+            connectivityPingOutstanding = false;
+            lastConnectivityPingMs = 0;
+        }
+        else if (packet->packetType == CGProtocol::kPacketPong)
+        {
+            if (!paired || memcmp(mac, masterMac, sizeof(masterMac)) != 0 ||
+                strcmp(packet->deviceId, CGProtocol::kMasterDeviceId) != 0)
+                return;
+            if (connectivityPingOutstanding && packet->sequence == lastConnectivityPingSequence)
+            {
+                const uint32_t rttMs = millis() - lastConnectivityPingMs;
+                lastConnectivityPongMs = millis();
+                connectivityPingOutstanding = false;
+                Serial.printf("[INFO]: CONNECTIVITY_PONG_RX seq=%lu rttMs=%lu\n",
+                              static_cast<unsigned long>(packet->sequence),
+                              static_cast<unsigned long>(rttMs));
+            }
+            else
+            {
+                Serial.printf("[WARN]: CONNECTIVITY_PONG_STALE seq=%lu expected=%lu\n",
+                              static_cast<unsigned long>(packet->sequence),
+                              static_cast<unsigned long>(lastConnectivityPingSequence));
+            }
         }
         else if (packet->packetType == CGProtocol::kPacketAck)
         {
@@ -143,7 +251,6 @@ namespace
                 return;
             if (lastRuntimeSequence != 0 && packet->sequence == lastRuntimeSequence)
             {
-                lastAckMs = millis();
                 Serial.printf("[INFO]: MASTER_APP_ACK runtimeSeq=%lu\n",
                               static_cast<unsigned long>(packet->sequence));
             }
@@ -242,9 +349,13 @@ void nodeTransportBegin()
     }
     else
     {
+        WiFi.mode(WIFI_STA);
         WiFi.disconnect(false);
         scanChannel = Config::ESPNOW_SCAN_CHANNEL_MIN;
-        wifi_set_channel(scanChannel);
+        const bool channelSet = wifi_set_channel(scanChannel);
+        delay(10);
+        Serial.printf("[INFO]: Node radio initialized mode=STA channelSetResult=%u requestedChannel=%u actualChannel=%u\n",
+                      channelSet ? 1u : 0u, scanChannel, wifi_get_channel());
         Serial.println("[INFO]: Normal mode: Wi-Fi association disabled; scanning 2.4 GHz channels for Master");
     }
     if (esp_now_init() != 0)
@@ -255,7 +366,12 @@ void nodeTransportBegin()
     esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
     esp_now_register_send_cb(onDataSent);
     esp_now_register_recv_cb(onDataReceived);
-    if (esp_now_add_peer(const_cast<uint8_t *>(CGProtocol::kBroadcastMac), ESP_NOW_ROLE_COMBO, 0, nullptr, 0) != 0)
+    const int broadcastPeerResult = esp_now_add_peer(const_cast<uint8_t *>(CGProtocol::kBroadcastMac),
+                                                     ESP_NOW_ROLE_COMBO, 0, nullptr, 0);
+    Serial.printf("[INFO]: BROADCAST_PEER_ADD_RESULT=%d existsAfter=%d\n",
+                  broadcastPeerResult, esp_now_is_peer_exist(const_cast<uint8_t *>(CGProtocol::kBroadcastMac)));
+    if (broadcastPeerResult != 0 &&
+        esp_now_is_peer_exist(const_cast<uint8_t *>(CGProtocol::kBroadcastMac)) == 0)
     {
         Serial.println("[ERROR]: Failed to add broadcast peer");
         return;
@@ -307,10 +423,12 @@ void nodeTransportLoop()
                           sensorSample.water.lm393Active ? 1u : 0u);
         }
     }
-    if (paired && now - lastAckMs > 20000)
+    if (paired && now - lastConnectivityPongMs > 12000)
     {
-        Serial.println("[WARN]: Master ACK timeout; restarting channel discovery");
+        Serial.println("[WARN]: Connectivity PONG timeout; restarting channel discovery");
         paired = false;
+        connectivityPingOutstanding = false;
+        lastConnectivityPingMs = 0;
         if (!otaReady)
             setScanChannel(Config::ESPNOW_SCAN_CHANNEL_MIN);
     }
@@ -332,6 +450,17 @@ void nodeTransportLoop()
             setScanChannel(next);
         }
         return;
+    }
+    // Radio-link health is independent of provisioning and authenticated telemetry.
+    // One outstanding PING at a time keeps PONG sequence matching deterministic.
+    if (!connectivityPingOutstanding && (lastConnectivityPingMs == 0 || now - lastConnectivityPingMs >= 2000))
+        sendConnectivityPing();
+    else if (connectivityPingOutstanding && now - lastConnectivityPingMs >= 2000)
+    {
+        Serial.printf("[WARN]: CONNECTIVITY_PONG_TIMEOUT seq=%lu\n",
+                      static_cast<unsigned long>(lastConnectivityPingSequence));
+        connectivityPingOutstanding = false;
+        lastConnectivityPingMs = now;
     }
     if (!hasDeviceKey || bootCounter == 0)
         return;

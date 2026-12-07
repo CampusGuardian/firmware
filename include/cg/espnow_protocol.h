@@ -12,6 +12,9 @@ namespace CGProtocol
     constexpr uint8_t kPacketHello = 3;
     constexpr uint8_t kPacketHelloAck = 4;
     constexpr uint8_t kPacketAck = 5;
+    // Unauthenticated radio-link diagnostics; these prove reachability only, not identity.
+    constexpr uint8_t kPacketPing = 6;
+    constexpr uint8_t kPacketPong = 7;
     constexpr size_t kDeviceIdLength = 40;
     constexpr size_t kFrameSize = 68;
     constexpr size_t kMaxFrameSize = 250; // Conservative ESP-NOW application-frame ceiling.
@@ -55,7 +58,8 @@ namespace CGProtocol
     inline bool isKnownPacketType(uint8_t type)
     {
         return type == kPacketHeartbeat || type == kPacketTelemetry ||
-               type == kPacketHello || type == kPacketHelloAck || type == kPacketAck;
+               type == kPacketHello || type == kPacketHelloAck || type == kPacketAck ||
+               type == kPacketPing || type == kPacketPong;
     }
 
     inline void initializePacket(Packet &packet, uint8_t packetType,

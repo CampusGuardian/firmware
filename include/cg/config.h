@@ -51,7 +51,7 @@ namespace Config
     // Nodes scan 2.4 GHz channels and pair when they hear the Master. Master uses
     // the actual channel assigned to the Windows hotspot; do not hard-code it here.
     constexpr uint8_t ESPNOW_SCAN_CHANNEL_MIN = 1;
-    constexpr uint8_t ESPNOW_SCAN_CHANNEL_MAX = 13;
+    constexpr uint8_t ESPNOW_SCAN_CHANNEL_MAX = 1;
     constexpr uint32_t ESPNOW_SCAN_DWELL_MS = 450;
     constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 30000;
     constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
