@@ -52,3 +52,18 @@ A dedicated `water_sensor_test_esp8266` PlatformIO environment tests YF-S201 flo
 The `generic_esp8266` image supports persistent Room and Water profiles. It defaults to Room on first boot. Use the serial monitor at 115200 baud to send `CGPROFILE|ROOM` or `CGPROFILE|WATER`. See `docs/HOUR5_UNIFIED_NODE_PROFILES.md` for EEPROM layout, telemetry limitations, and validation steps.
 
 Water readings are currently sampled and logged locally. They are not yet forwarded as telemetry because authenticated runtime payload v1 has no typed profile discriminator; the node sends authenticated heartbeats while in Water mode.
+\n\n## Hour 6E — ESP8266 Station-role diagnostic\n\nSee `docs/HOUR6E_ESP8266_STATION_ROLE_FIX.md`. The ESP8266 is configured in STA-only mode, so its legacy ESP-NOW self-role is now CONTROLLER rather than COMBO, following Espressif SDK guidance. Host tests pass; embedded builds and hardware validation remain pending.\n
+### Hour 6F — ESP8266 Master peer-role diagnostic
+
+The ESP8266 local role remains `CONTROLLER`, while the registered ESP32 Master peer role is changed from `COMBO` to `SLAVE` for a controlled controller-to-receiver unicast test. See `docs/HOUR6F_PEER_ROLE_DIAGNOSTIC.md`. This is a diagnostic candidate; compile and physical validation are required.
+
+
+## Hour 6I production radio patch
+
+- Master disables ESP32 Wi-Fi power save before ESP-NOW initialization.
+- ESP8266 remains awake and scans channels 1–13 to follow the hotspot's actual channel.
+- Node-originated PING, enrollment proof, telemetry and heartbeat use broadcast uplink because the tested ESP8266 explicit unicast uplink fails on this hotspot.
+- Master responses remain unicast.
+- See `docs/HOUR6I_PRODUCTION_RADIO_FIX.md` for evidence, limitations and physical validation steps.
+
+This is a compatibility workaround, not a root-cause fix for ESP8266 unicast.

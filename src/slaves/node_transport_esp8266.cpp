@@ -81,27 +81,24 @@ namespace
             Serial.printf("[WARN]: PING_CHANNEL_CORRECTED setResult=%u actualChannel=%u\n",
                           changed ? 1u : 0u, wifi_get_channel());
         }
-        // Alternate unicast and broadcast PINGs. Broadcast PINGs isolate the receive path
-        // from unicast peer-table/channel configuration; the Master still replies by unicast.
-        const bool broadcastDiagnostic = (packet.sequence % 2u) == 0u;
-        uint8_t *destination = broadcastDiagnostic
-                                  ? const_cast<uint8_t *>(CGProtocol::kBroadcastMac)
-                                  : masterMac;
+        // Hour6G proved broadcast uplink + Master unicast reply works reliably
+        // on the hotspot, while ESP8266->Master explicit unicast TX callbacks fail.
+        // Use broadcast for node-originated control frames; Master validates source
+        // MAC + discovered device ID and replies directly to this node by unicast.
+        uint8_t *destination = const_cast<uint8_t *>(CGProtocol::kBroadcastMac);
         const int result = esp_now_send(destination, frame, static_cast<uint8_t>(frameLength));
         if (result != 0)
         {
             lastConnectivityPingMs = millis(); // Throttle immediate enqueue retries.
-            Serial.printf("[ERROR]: CONNECTIVITY_PING_ENQUEUE_FAIL=%d mode=%s seq=%lu channel=%u peerExists=%u\n",
-                          result, broadcastDiagnostic ? "BROADCAST_DIAGNOSTIC" : "UNICAST",
-                          static_cast<unsigned long>(packet.sequence), wifi_get_channel(),
+            Serial.printf("[ERROR]: CONNECTIVITY_PING_ENQUEUE_FAIL=%d mode=BROADCAST_UPLINK seq=%lu channel=%u peerExists=%u\n",
+                          result, static_cast<unsigned long>(packet.sequence), wifi_get_channel(),
                           esp_now_is_peer_exist(masterMac));
             return false;
         }
         lastConnectivityPingSequence = packet.sequence;
         lastConnectivityPingMs = millis();
         connectivityPingOutstanding = true;
-        Serial.printf("[INFO]: CONNECTIVITY_PING_TX mode=%s seq=%lu channel=%u\n",
-                      broadcastDiagnostic ? "BROADCAST_DIAGNOSTIC" : "UNICAST",
+        Serial.printf("[INFO]: CONNECTIVITY_PING_TX mode=BROADCAST_UPLINK seq=%lu channel=%u\n",
                       static_cast<unsigned long>(packet.sequence), scanChannel);
         return true;
     }
@@ -150,9 +147,10 @@ namespace
                 Serial.println("[WARN]: Enrollment challenge rejected (identity/key/session mismatch)");
                 return;
             }
-            const int sent = esp_now_send(masterMac, response, static_cast<uint8_t>(responseLength));
+            const int sent = esp_now_send(const_cast<uint8_t *>(CGProtocol::kBroadcastMac),
+                                          response, static_cast<uint8_t>(responseLength));
             if (sent == 0)
-                Serial.println("[INFO]: Enrollment proof response sent to paired Master");
+                Serial.println("[INFO]: Enrollment proof response broadcast; Master validates source MAC/session");
             else
                 Serial.printf("[WARN]: Enrollment proof response send failed: %d\n", sent);
             memset(response, 0, sizeof(response));
@@ -205,13 +203,22 @@ namespace
                     return;
                 }
             }
-            const int peerAddResult = esp_now_add_peer(masterMac, ESP_NOW_ROLE_COMBO, scanChannel, nullptr, 0);
+            // The local ESP8266 is a station-mode CONTROLLER. The peer-role field
+            // describes the remote peer; for this controller->Master diagnostic,
+            // register the ESP32 Master as a SLAVE receiver. The ESP32 side does
+            // not implement the legacy ESP8266 role API, so this does not change
+            // the Master firmware's ability to send PONGs back to this node.
+            const int peerAddResult = esp_now_add_peer(masterMac, ESP_NOW_ROLE_SLAVE, scanChannel, nullptr, 0);
             const int peerExistsAfter = esp_now_is_peer_exist(masterMac);
-            Serial.printf("[INFO]: MASTER_PEER_REFRESH_RESULT existsBefore=%d deleteResult=%d addResult=%d channel=%u existsAfter=%d\n",
-                          peerExists, peerDeleteResult, peerAddResult, scanChannel, peerExistsAfter);
-            if (peerAddResult != 0 || peerExistsAfter == 0)
+            const int peerRoleReadback = esp_now_get_peer_role(masterMac);
+            const int peerChannelReadback = esp_now_get_peer_channel(masterMac);
+            Serial.printf("[INFO]: MASTER_PEER_REFRESH_RESULT existsBefore=%d deleteResult=%d addResult=%d channel=%u existsAfter=%d peerRole=%d peerChannel=%d selfRole=%d\\n",
+                          peerExists, peerDeleteResult, peerAddResult, scanChannel, peerExistsAfter,
+                          peerRoleReadback, peerChannelReadback, esp_now_get_self_role());
+            if (peerAddResult != 0 || peerExistsAfter == 0 || peerRoleReadback != ESP_NOW_ROLE_SLAVE ||
+                peerChannelReadback != scanChannel)
             {
-                Serial.println("[ERROR]: Could not add/verify refreshed Master peer");
+                Serial.println("[ERROR]: Could not add/verify refreshed Master peer role/channel");
                 return;
             }
             if (!paired)
@@ -287,7 +294,9 @@ namespace
 void nodeTransportBegin()
 {
     WiFi.mode(WIFI_STA);
-    wifi_set_sleep_type(NONE_SLEEP_T); // Reduce missed ESP-NOW windows during channel scanning.
+    wifi_set_sleep_type(NONE_SLEEP_T); // Keep ESP8266 radio awake for ESP-NOW.
+    Serial.printf("[INFO]: WIFI_SLEEP_TYPE=NONE resultReadback=%u\n",
+                  static_cast<unsigned>(wifi_get_sleep_type()));
     const CGIdentityStore::Result identityResult = CGIdentityStore::begin(
         deviceId, sizeof(deviceId), deviceKey, deviceKeyVersion, bootCounter);
     hasDeviceKey = identityResult == CGIdentityStore::Result::Loaded;
@@ -363,7 +372,17 @@ void nodeTransportBegin()
         Serial.println("[ERROR]: ESP-NOW init failed");
         return;
     }
-    esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
+    // This node runs in WIFI_STA only (SoftAP is disabled). ESP8266 Non-OS SDK
+    // guidance maps Station-mode devices to CONTROLLER role; COMBO is intended
+    // for SoftAP/SoftAP+Station operation and can select the wrong radio interface.
+    const int selfRoleResult = esp_now_set_self_role(ESP_NOW_ROLE_CONTROLLER);
+    Serial.printf("[INFO]: ESPNOW_SELF_ROLE_SET role=CONTROLLER result=%d readback=%d wifiMode=STA\\n",
+                  selfRoleResult, esp_now_get_self_role());
+    if (selfRoleResult != 0 || esp_now_get_self_role() != ESP_NOW_ROLE_CONTROLLER)
+    {
+        Serial.println("[ERROR]: ESP-NOW controller role could not be configured");
+        return;
+    }
     esp_now_register_send_cb(onDataSent);
     esp_now_register_recv_cb(onDataReceived);
     const int broadcastPeerResult = esp_now_add_peer(const_cast<uint8_t *>(CGProtocol::kBroadcastMac),
@@ -489,7 +508,8 @@ void nodeTransportLoop()
         return;
     }
     lastRuntimeSequence = packet.sequence;
-    const int result = esp_now_send(masterMac, frame, static_cast<uint8_t>(frameLength));
+    const int result = esp_now_send(const_cast<uint8_t *>(CGProtocol::kBroadcastMac),
+                                    frame, static_cast<uint8_t>(frameLength));
     memset(frame, 0, sizeof(frame));
     if (result != 0)
         Serial.printf("[WARN]: Heartbeat enqueue failed=%d seq=%lu\n", result, static_cast<unsigned long>(packet.sequence));

@@ -338,6 +338,15 @@ void masterEspNowBegin()
     if (millis() - lastInitAttemptMs < 2000 && lastInitAttemptMs != 0)
         return;
     lastInitAttemptMs = millis();
+
+    // Keep the STA radio awake while it is associated with the Windows hotspot.
+    // The hotspot owns the channel; ESP-NOW must use that same channel.
+    const esp_err_t powerSaveResult = esp_wifi_set_ps(WIFI_PS_NONE);
+    Logger::infof("ESPNOW", "WIFI_PS_NONE_RESULT=%d channel=%u",
+                  int(powerSaveResult), unsigned(WiFi.channel()));
+    if (powerSaveResult != ESP_OK)
+        Logger::warnf("ESPNOW", "Could not disable Wi-Fi power save: %d", int(powerSaveResult));
+
     if (esp_now_init() != ESP_OK)
     {
         Logger::error("ESPNOW", "Initialization failed; retrying");
