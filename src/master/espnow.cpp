@@ -234,20 +234,17 @@ namespace
         if (!CGProtocol::encodePacket(p, frame, sizeof(frame), n))
             return;
         const esp_err_t e = esp_now_send(mac, frame, n);
-        Logger::infof("ESPNOW", "REPLY_SEND_CALL_RESULT=%d channel=%u type=%u seq=%lu",
-                      int(e), unsigned(WiFi.channel()), unsigned(type), static_cast<unsigned long>(sequence));
         if (e != ESP_OK)
             Logger::warnf("ESPNOW", "Reply enqueue failed type=%u seq=%lu error=%d",
                           unsigned(type), static_cast<unsigned long>(sequence), int(e));
-        else
-            Logger::infof("ESPNOW", "REPLY_QUEUED type=%u seq=%lu", unsigned(type), static_cast<unsigned long>(sequence));
     }
     void handleDataSent(const uint8_t *mac, esp_now_send_status_t status)
     {
-        if (mac)
-            Logger::infof("ESPNOW", "TX_STATUS=%s mac=%02X:%02X:%02X:%02X:%02X:%02X",
-                          status == ESP_NOW_SEND_SUCCESS ? "SUCCESS" : "FAIL",
-                          mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        // Per-frame TX callbacks are intentionally quiet in normal operation.
+        // Enqueue failures are logged at the call site; link health is inferred
+        // from application traffic and acknowledgements, not radio callback spam.
+        (void)mac;
+        (void)status;
     }
     void handleDataReceived(const uint8_t *mac, const uint8_t *data, int len)
     {
@@ -266,19 +263,6 @@ namespace
                 Logger::warn("ESPNOW", "Malformed discovery frame rejected");
                 return;
             }
-            if (p.packetType == CGProtocol::kPacketPing)
-            {
-                if (!esp_now_is_peer_exist(mac) || !isDiscoveredPeer(mac, p.deviceId))
-                {
-                    Logger::warnf("ESPNOW", "Connectivity PING rejected from undiscovered peer device=%s", p.deviceId);
-                    return;
-                }
-                Logger::infof("ESPNOW", "CONNECTIVITY_PING_RX device=%s seq=%lu channel=%u source=%02X:%02X:%02X:%02X:%02X:%02X",
-                              p.deviceId, static_cast<unsigned long>(p.sequence), unsigned(WiFi.channel()),
-                              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-                sendReply(mac, CGProtocol::kPacketPong, p.sequence);
-                return;
-            }
             if (p.packetType != CGProtocol::kPacketHello)
             {
                 Logger::warn("ESPNOW", "Unauthenticated legacy runtime/control frame rejected");
@@ -290,7 +274,7 @@ namespace
                 return;
             }
             rememberPeer(mac, p.deviceId);
-            Logger::infof("ESPNOW", "DISCOVERY_HELLO device=%s mac=%02X:%02X:%02X:%02X:%02X:%02X seq=%lu channel=%u (identity not authenticated)",
+            Logger::debugf("ESPNOW", "DISCOVERY_HELLO device=%s mac=%02X:%02X:%02X:%02X:%02X:%02X seq=%lu channel=%u (identity not authenticated)",
                           p.deviceId, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
                           static_cast<unsigned long>(p.sequence), unsigned(WiFi.channel()));
             sendReply(mac, CGProtocol::kPacketHelloAck, p.sequence);
@@ -314,7 +298,7 @@ namespace
             Logger::warn("ESPNOW", "Runtime queue full; frame dropped before backend relay");
             return;
         }
-        Logger::infof("ESPNOW", "RUNTIME_ENVELOPE_QUEUED device=%s seq=%lu keyVersion=%lu bootCounter=%lu bytes=%u; HMAC verification is delegated to backend",
+        Logger::debugf("ESPNOW", "RUNTIME_ENVELOPE_QUEUED device=%s seq=%lu keyVersion=%lu bootCounter=%lu bytes=%u; HMAC verification is delegated to backend",
                       view.deviceId, static_cast<unsigned long>(view.sequence),
                       static_cast<unsigned long>(view.keyVersion), static_cast<unsigned long>(view.bootCounter),
                       static_cast<unsigned>(len));
@@ -342,8 +326,6 @@ void masterEspNowBegin()
     // Keep the STA radio awake while it is associated with the Windows hotspot.
     // The hotspot owns the channel; ESP-NOW must use that same channel.
     const esp_err_t powerSaveResult = esp_wifi_set_ps(WIFI_PS_NONE);
-    Logger::infof("ESPNOW", "WIFI_PS_NONE_RESULT=%d channel=%u",
-                  int(powerSaveResult), unsigned(WiFi.channel()));
     if (powerSaveResult != ESP_OK)
         Logger::warnf("ESPNOW", "Could not disable Wi-Fi power save: %d", int(powerSaveResult));
 

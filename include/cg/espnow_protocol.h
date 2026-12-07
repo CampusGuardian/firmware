@@ -12,7 +12,7 @@ namespace CGProtocol
     constexpr uint8_t kPacketHello = 3;
     constexpr uint8_t kPacketHelloAck = 4;
     constexpr uint8_t kPacketAck = 5;
-    // Unauthenticated radio-link diagnostics; these prove reachability only, not identity.
+    // Reserved legacy packet IDs. Production firmware does not transmit or process PING/PONG.
     constexpr uint8_t kPacketPing = 6;
     constexpr uint8_t kPacketPong = 7;
     constexpr size_t kDeviceIdLength = 40;

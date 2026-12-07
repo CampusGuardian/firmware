@@ -57,9 +57,13 @@ namespace Config
     constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
     constexpr uint32_t MQTT_RECONNECT_INTERVAL_MS = 5000;
     constexpr uint32_t ESPNOW_SEND_INTERVAL_MS = 5000;
+    // HELLO is sent during discovery and periodically as a low-rate presence refresh.
+    constexpr uint32_t ESPNOW_HELLO_REFRESH_INTERVAL_MS = 30000;
+    // Missing Master acknowledgements trigger channel rediscovery.
+    constexpr uint32_t ESPNOW_MASTER_RESPONSE_TIMEOUT_MS = 65000;
     constexpr uint32_t SERIAL_BAUD_RATE = 115200;
     constexpr uint32_t SERIAL_STARTUP_WAIT_MS = 1500;
     // ERROR=0, WARN=1, INFO=2, DEBUG=3, TRACE=4.
-    constexpr uint8_t LOG_LEVEL = 2;
+    constexpr uint8_t LOG_LEVEL = 1; // Production default: warnings and errors only.
     constexpr size_t LOG_MESSAGE_MAX_LENGTH = 192;
 } // namespace Config
