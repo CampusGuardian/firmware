@@ -69,12 +69,5 @@ The ESP8266 local role remains `CONTROLLER`, while the registered ESP32 Master p
 This is a compatibility workaround, not a root-cause fix for ESP8266 unicast.
 
 
-## Hour 7A — Production-oriented ESP-NOW cleanup
-
-- Removed periodic PING/PONG diagnostics.
-- Retained HELLO/HELLO_ACK for discovery and recovery, with a 30-second refresh rather than rapid repeated diagnostics.
-- Quieted routine TX, sensor, and telemetry logs; default Master log level is WARN/ERROR.
-- Node link recovery uses application ACKs with a 20-second timeout.
-- See `docs/HOUR7A_PRODUCTION_CLEANUP.md`.
-
-This is a production-oriented cleanup, not production certification. Broadcast uplink and the current enrollment/security limitations remain.
+## Hour 7B — log throttling
+The production cleanup was corrected to preserve the full discovery/keepalive/application protocol. HELLO, PING/PONG, runtime telemetry, ACKs, enrollment and recovery remain. Routine success logs are moved to DEBUG, successful TX callbacks are quiet, sensor snapshots are limited to 30 seconds, and keepalive cadence is 10 seconds. See `docs/HOUR7B_LOG_THROTTLING.md`.
