@@ -31,6 +31,9 @@ namespace Config
     // Verify with ipconfig and change this if your adapter uses another address.
     constexpr char MQTT_HOST[] = "192.168.137.1";
     constexpr uint16_t MQTT_PORT = 1883;
+    // PROTOTYPE ONLY: use plain MQTT without broker authentication on the isolated
+    // laptop hotspot. Set false before any campus/public-network deployment.
+    constexpr bool DEMO_MQTT_INSECURE = true;
     // Leave empty until a trusted broker CA certificate is configured.
     // The Master intentionally refuses an insecure plaintext MQTT fallback.
     constexpr char MQTT_CA_CERT[] = "";

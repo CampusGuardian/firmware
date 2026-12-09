@@ -71,3 +71,7 @@ This is a compatibility workaround, not a root-cause fix for ESP8266 unicast.
 
 ## Hour 7B — log throttling
 The production cleanup was corrected to preserve the full discovery/keepalive/application protocol. HELLO, PING/PONG, runtime telemetry, ACKs, enrollment and recovery remain. Routine success logs are moved to DEBUG, successful TX callbacks are quiet, sensor snapshots are limited to 30 seconds, and keepalive cadence is 10 seconds. See `docs/HOUR7B_LOG_THROTTLING.md`.
+
+
+## Hour 7C — local demo MQTT
+The Master target now has an explicitly enabled prototype-only anonymous plaintext MQTT mode for the isolated Windows hotspot demo. Configure Mosquitto's hotspot listener to allow anonymous clients as documented in `docs/HOUR7C_DEMO_MQTT.md`. This mode must be disabled before campus/public deployment.

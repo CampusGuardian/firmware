@@ -13,8 +13,13 @@
 #include "cg/enrollment_frame.h"
 
 bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &challenge, uint32_t expiresAtUnix);
+#if defined(CG_DEMO_MQTT_INSECURE) && CG_DEMO_MQTT_INSECURE
+static WiFiClient mqttPlainClient;
+static PubSubClient mqttClient(mqttPlainClient);
+#else
 static WiFiClientSecure mqttTlsClient;
 static PubSubClient mqttClient(mqttTlsClient);
+#endif
 static uint32_t lastWifiAttemptMs = 0;
 static uint32_t lastMqttAttemptMs = 0;
 static bool otaReady = false;
@@ -327,6 +332,9 @@ static void startWifiConnection()
 
 void masterMqttBegin()
 {
+#if defined(CG_DEMO_MQTT_INSECURE) && CG_DEMO_MQTT_INSECURE
+    Logger::warn("MQTT", "DEMO MODE: using plaintext MQTT without broker authentication; isolated prototype network only");
+#else
     if (!mqttCaConfigured())
     {
         Logger::error("MQTT", "TLS CA certificate is missing; plaintext or insecure MQTT fallback is disabled");
@@ -336,13 +344,20 @@ void masterMqttBegin()
         mqttTlsClient.setCACert(Config::MQTT_CA_CERT);
         mqttTlsClient.setTimeout(10000);
     }
+#endif
     mqttClient.setServer(Config::MQTT_HOST, Config::MQTT_PORT);
     mqttClient.setSocketTimeout(3);
     mqttClient.setKeepAlive(30);
     mqttClient.setBufferSize(4096);
     mqttClient.setCallback(handleMasterCommand);
-    Logger::infof("MQTT", "Broker configured at %s:%u runtimeTopic=cg/v1/%s/%s/masters/%s/runtime/event",
-                  Config::MQTT_HOST, static_cast<unsigned>(Config::MQTT_PORT),
+#if defined(CG_DEMO_MQTT_INSECURE) && CG_DEMO_MQTT_INSECURE
+    Logger::warnf("MQTT", "Prototype broker configured at %s:%u (plaintext, anonymous)", Config::MQTT_HOST,
+                  static_cast<unsigned>(Config::MQTT_PORT));
+#else
+    Logger::infof("MQTT", "TLS broker configured at %s:%u", Config::MQTT_HOST,
+                  static_cast<unsigned>(Config::MQTT_PORT));
+#endif
+    Logger::debugf("MQTT", "Runtime topic=cg/v1/%s/%s/masters/%s/runtime/event",
                   Config::MQTT_SITE_ID, Config::MQTT_FLOOR_ID, Config::MASTER_DEVICE_ID);
     if (wifiConfigured())
         startWifiConnection();
@@ -361,7 +376,11 @@ void masterMqttBegin()
                       WiFi.localIP().toString().c_str(), WiFi.gatewayIP().toString().c_str(),
                       static_cast<unsigned>(WiFi.channel()));
         configureOtaIfNeeded();
+#if defined(CG_DEMO_MQTT_INSECURE) && CG_DEMO_MQTT_INSECURE
+        clockReady = true; // Plain local MQTT does not require certificate-time validation.
+#else
         clockReady = synchronizeClock();
+#endif
     }
     else
     {
@@ -485,12 +504,19 @@ void masterMqttLoop()
     configureOtaIfNeeded();
     if (otaReady)
         ArduinoOTA.handle();
+#if !defined(CG_DEMO_MQTT_INSECURE) || !CG_DEMO_MQTT_INSECURE
     if (!clockReady && !synchronizeClock())
         return;
+#endif
 
     if (!mqttClient.connected() && now - lastMqttAttemptMs >= Config::MQTT_RECONNECT_INTERVAL_MS)
     {
         lastMqttAttemptMs = now;
+#if defined(CG_DEMO_MQTT_INSECURE) && CG_DEMO_MQTT_INSECURE
+        Logger::infof("MQTT", "Connecting to DEMO plaintext broker %s:%u", Config::MQTT_HOST,
+                      static_cast<unsigned>(Config::MQTT_PORT));
+        const bool connected = mqttClient.connect(Config::MQTT_CLIENT_ID);
+#else
         Logger::infof("MQTT", "Connecting to TLS broker %s:%u", Config::MQTT_HOST,
                       static_cast<unsigned>(Config::MQTT_PORT));
         if (!mqttCredentialsConfigured())
@@ -506,9 +532,14 @@ void masterMqttLoop()
         const bool connected = mqttClient.connect(Config::MQTT_CLIENT_ID,
                                                   Config::MQTT_USERNAME,
                                                   Config::MQTT_PASSWORD);
+#endif
         if (connected)
         {
+#if defined(CG_DEMO_MQTT_INSECURE) && CG_DEMO_MQTT_INSECURE
+            Logger::info("MQTT", "Demo broker connection established (anonymous plaintext)");
+#else
             Logger::info("MQTT", "TLS broker connection authenticated successfully");
+#endif
             char commandTopic[256];
             char enrollmentTopic[256];
             if (!buildMasterCommandTopic(commandTopic, sizeof(commandTopic)) ||
