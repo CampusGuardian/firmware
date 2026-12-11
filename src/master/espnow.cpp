@@ -369,10 +369,12 @@ void masterEspNowBegin()
         return;
     lastInitAttemptMs = millis();
 
-    // Keep the STA radio awake while it is associated with the Windows hotspot.
-    // The hotspot owns the channel; ESP-NOW must use that same channel.
-    const esp_err_t powerSaveResult = esp_wifi_set_ps(WIFI_PS_NONE);
-    Logger::infof("ESPNOW", "WIFI_PS_NONE_RESULT=%d channel=%u",
+    // Wi-Fi and BLE share the ESP32 2.4 GHz radio. With NimBLE active,
+    // WIFI_PS_NONE can trigger a Wi-Fi driver abort on ESP32 classic.
+    // Keep modem power-save enabled for Wi-Fi/Bluetooth coexistence.
+    // ESP-NOW remains on the hotspot channel; validate latency under load.
+    const esp_err_t powerSaveResult = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    Logger::infof("ESPNOW", "WIFI_PS_MIN_MODEM_RESULT=%d channel=%u",
                   int(powerSaveResult), unsigned(WiFi.channel()));
     if (powerSaveResult != ESP_OK)
         Logger::warnf("ESPNOW", "Could not disable Wi-Fi power save: %d", int(powerSaveResult));

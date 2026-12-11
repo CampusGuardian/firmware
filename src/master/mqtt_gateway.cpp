@@ -325,7 +325,9 @@ static void startWifiConnection()
         return;
     }
     WiFi.mode(WIFI_STA);
-    WiFi.setSleep(false);
+    // ESP32 Wi-Fi/Bluetooth coexistence requires modem power-save to be enabled.
+    // NimBLE is active for commissioning, so do not disable Wi-Fi sleep here.
+    WiFi.setSleep(true); // maps to WIFI_PS_MIN_MODEM
     WiFi.begin(Config::DEMO_WIFI_SSID, Config::DEMO_WIFI_PASSWORD);
     wifiAttemptStarted = true;
     lastWifiAttemptMs = millis();

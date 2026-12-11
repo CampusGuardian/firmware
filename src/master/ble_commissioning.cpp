@@ -22,7 +22,18 @@ void masterBleBegin()
     state->setValue("BLE_READY;PROVISIONING=DISABLED");
     service->start();
     NimBLEAdvertising *advertising = NimBLEDevice::getAdvertising();
+    // Keep the 128-bit commissioning UUID in the primary advertisement.
+    // Put the full device name in scan-response data to stay within the
+    // 31-byte legacy advertising payload limit.
     advertising->addServiceUUID(CG_BLE_SERVICE_UUID);
-    advertising->start();
-    Serial.println("[BLE] Commissioning identity service advertising; read-only phase 1");
+    NimBLEAdvertisementData scanResponseData;
+    scanResponseData.setName(Config::MASTER_DEVICE_ID);
+    advertising->setScanResponseData(scanResponseData);
+    const bool advertisingStarted = advertising->start();
+    Serial.printf("[BLE] Commissioning advertising start=%s name=%s service=%s\n",
+                  advertisingStarted ? "OK" : "FAILED",
+                  Config::MASTER_DEVICE_ID,
+                  CG_BLE_SERVICE_UUID);
+    Serial.printf("[BLE] Identity characteristic=%s readiness characteristic=%s\n",
+                  CG_BLE_ID_UUID, CG_BLE_STATE_UUID);
 }
