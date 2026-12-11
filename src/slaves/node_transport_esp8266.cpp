@@ -27,6 +27,9 @@ namespace
     bool hasDeviceKey = false;
     uint8_t masterMac[6] = {0};
     uint8_t scanChannel = Config::ESPNOW_SCAN_CHANNEL_MIN;
+    uint8_t pairedChannel = 0;
+    uint32_t rediscoveryHoldStartedMs = 0;
+    bool rediscoveryHoldActive = false;
     uint32_t sequenceNumber = 0, lastHelloSequence = 0, lastRuntimeSequence = 0;
     uint32_t lastChannelSwitchMs = 0, lastSendMs = 0;
     uint32_t lastConnectivityPingMs = 0, lastConnectivityPongMs = 0;
@@ -224,6 +227,11 @@ namespace
                               packet->deviceId, masterMac[0], masterMac[1], masterMac[2], masterMac[3], masterMac[4], masterMac[5],
                               scanChannel, static_cast<unsigned long>(packet->sequence));
             paired = true;
+            pairedChannel = wifi_get_channel();
+            scanChannel = pairedChannel; // Lock normal operation to the channel where the Master ACK was received.
+            rediscoveryHoldActive = false;
+            Serial.printf("[INFO]: CHANNEL_LOCKED channel=%u masterMac=%02X:%02X:%02X:%02X:%02X:%02X\n",
+                          pairedChannel, masterMac[0], masterMac[1], masterMac[2], masterMac[3], masterMac[4], masterMac[5]);
             lastConnectivityPongMs = millis();
             connectivityPingOutstanding = false;
             lastConnectivityPingMs = 0;
@@ -409,6 +417,8 @@ void nodeTransportLoop()
                                        bootCounter, hasDeviceKey, handleProfileCommand))
     {
         paired = false;
+        pairedChannel = 0;
+        rediscoveryHoldActive = false;
         memset(masterMac, 0, sizeof(masterMac));
         if (hasDeviceKey)
             CGIdentityStore::fillRandom(bootId, sizeof(bootId));
@@ -447,12 +457,32 @@ void nodeTransportLoop()
     }
     if (paired && now - lastConnectivityPongMs > Config::ESPNOW_LINK_LOSS_TIMEOUT_MS)
     {
-        Serial.println("[WARN]: Connectivity PONG timeout; restarting channel discovery");
+        // Treat a brief run of missed PONGs as packet loss, not immediate channel loss.
+        // Re-announce on the last known Master channel before scanning elsewhere.
         paired = false;
         connectivityPingOutstanding = false;
         lastConnectivityPingMs = 0;
+        scanChannel = pairedChannel != 0 ? pairedChannel : Config::ESPNOW_SCAN_CHANNEL_MIN;
         if (!otaReady)
-            setScanChannel(Config::ESPNOW_SCAN_CHANNEL_MIN);
+        {
+            if (wifi_get_channel() != scanChannel)
+            {
+                const bool setOk = wifi_set_channel(scanChannel);
+                delay(10);
+                Serial.printf("[WARN]: LINK_RECOVERY_CHANNEL_SET requested=%u result=%u actual=%u\n",
+                              scanChannel, setOk ? 1u : 0u, wifi_get_channel());
+            }
+            rediscoveryHoldActive = true;
+            rediscoveryHoldStartedMs = now;
+            Serial.printf("[WARN]: LINK_LOSS_RECOVERY_START channel=%u holdMs=%lu; scanning paused\n",
+                          scanChannel, static_cast<unsigned long>(Config::ESPNOW_REDISCOVERY_HOLD_MS));
+            sendHello();
+            lastChannelSwitchMs = now;
+        }
+        else
+        {
+            Serial.println("[WARN]: OTA link lost; retaining maintenance channel for rediscovery");
+        }
     }
     if (!paired)
     {
@@ -464,12 +494,25 @@ void nodeTransportLoop()
                 lastChannelSwitchMs = now;
             }
         }
-        else if (now - lastChannelSwitchMs >= Config::ESPNOW_SCAN_DWELL_MS)
+        else if (rediscoveryHoldActive && now - rediscoveryHoldStartedMs < Config::ESPNOW_REDISCOVERY_HOLD_MS)
         {
-            const uint8_t next = scanChannel >= Config::ESPNOW_SCAN_CHANNEL_MAX
-                                     ? Config::ESPNOW_SCAN_CHANNEL_MIN
-                                     : static_cast<uint8_t>(scanChannel + 1);
-            setScanChannel(next);
+            // Stay on the last known channel and retry HELLO before broad scanning.
+            if (now - lastChannelSwitchMs >= Config::ESPNOW_SCAN_DWELL_MS)
+            {
+                sendHello();
+                lastChannelSwitchMs = now;
+            }
+        }
+        else
+        {
+            rediscoveryHoldActive = false;
+            if (now - lastChannelSwitchMs >= Config::ESPNOW_SCAN_DWELL_MS)
+            {
+                const uint8_t next = scanChannel >= Config::ESPNOW_SCAN_CHANNEL_MAX
+                                         ? Config::ESPNOW_SCAN_CHANNEL_MIN
+                                         : static_cast<uint8_t>(scanChannel + 1);
+                setScanChannel(next);
+            }
         }
         return;
     }

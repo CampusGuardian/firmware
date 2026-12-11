@@ -11,6 +11,7 @@
 #include "cg/espnow_protocol.h"
 #include "cg/runtime_frame.h"
 #include "cg/enrollment_frame.h"
+#include "cg/master_discovery.h"
 
 bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &challenge, uint32_t expiresAtUnix);
 #if defined(CG_DEMO_MQTT_INSECURE) && CG_DEMO_MQTT_INSECURE
@@ -22,6 +23,7 @@ static PubSubClient mqttClient(mqttTlsClient);
 #endif
 static uint32_t lastWifiAttemptMs = 0;
 static uint32_t lastMqttAttemptMs = 0;
+static uint32_t lastExpoStatusPublishMs = 0;
 static bool otaReady = false;
 static bool wifiAttemptStarted = false;
 static bool clockReady = false;
@@ -438,6 +440,62 @@ static size_t encodeBase64Url(const uint8_t *input, size_t length, char *out, si
     return o;
 }
 
+static bool buildExpoTopic(char *out, size_t capacity, const char *channel)
+{
+    if (!validTopicComponent(Config::MQTT_SITE_ID) ||
+        !validTopicComponent(Config::MASTER_DEVICE_ID) ||
+        !validTopicComponent(channel))
+        return false;
+    const int n = snprintf(out, capacity, "cg/v1/%s/masters/%s/%s",
+                           Config::MQTT_SITE_ID, Config::MASTER_DEVICE_ID, channel);
+    return n > 0 && static_cast<size_t>(n) < capacity;
+}
+
+bool masterMqttPublishDiscovery(const CGMasterDiscovery::Event &event)
+{
+    if (!mqttClient.connected() || !validDeviceIdText(event.deviceId))
+        return false;
+    char topic[192];
+    if (!buildExpoTopic(topic, sizeof(topic), "discovery"))
+        return false;
+    char mac[18];
+    snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+             event.macAddress[0], event.macAddress[1], event.macAddress[2],
+             event.macAddress[3], event.macAddress[4], event.macAddress[5]);
+    const char *hardware = "ESP8266";
+    char payload[320];
+    const int n = snprintf(payload, sizeof(payload),
+        "{\"type\":\"node.discovered\",\"schemaVersion\":1,\"masterId\":\"%s\",\"deviceId\":\"%s\",\"macAddress\":\"%s\",\"hardware\":\"%s\"}",
+        Config::MASTER_DEVICE_ID, event.deviceId, mac, hardware);
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(payload))
+        return false;
+    const bool ok = mqttClient.publish(topic, payload, false);
+    if (ok)
+        Logger::infof("MQTT", "Expo discovery published device=%s mac=%s", event.deviceId, mac);
+    else
+        Logger::warnf("MQTT", "Expo discovery publish failed device=%s state=%d", event.deviceId, mqttClient.state());
+    return ok;
+}
+
+bool masterMqttPublishStatus()
+{
+    if (!mqttClient.connected())
+        return false;
+    char topic[192];
+    if (!buildExpoTopic(topic, sizeof(topic), "status"))
+        return false;
+    char payload[192];
+    const int n = snprintf(payload, sizeof(payload),
+        "{\"type\":\"master.status\",\"schemaVersion\":1,\"masterId\":\"%s\",\"status\":\"ONLINE\"}",
+        Config::MASTER_DEVICE_ID);
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(payload))
+        return false;
+    const bool ok = mqttClient.publish(topic, payload, false);
+    if (ok)
+        Logger::debug("MQTT", "Expo Master status published");
+    return ok;
+}
+
 bool masterMqttPublishRuntimeFrame(const uint8_t *frame, size_t frameLength)
 {
     if (!mqttClient.connected() || !frame)
@@ -558,5 +616,13 @@ void masterMqttLoop()
             Logger::errorf("MQTT", "Broker connection failed; PubSubClient state=%d", mqttClient.state());
     }
     if (mqttClient.connected())
+    {
         mqttClient.loop();
+        if (lastExpoStatusPublishMs == 0 ||
+            now - lastExpoStatusPublishMs >= 30000)
+        {
+            if (masterMqttPublishStatus())
+                lastExpoStatusPublishMs = now;
+        }
+    }
 }

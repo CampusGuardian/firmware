@@ -9,12 +9,14 @@
 #include "cg/enrollment_frame.h"
 #include "cg/master_enrollment_relay.h"
 #include "cg/logger.h"
+#include "cg/master_discovery.h"
 
 namespace
 {
     constexpr size_t kQueueCapacity = 10;
     constexpr size_t kPeerCapacity = 16;
     constexpr size_t kEnrollmentQueueCapacity = 8;
+    constexpr size_t kDiscoveryQueueCapacity = 16;
     constexpr size_t kPendingEnrollmentCapacity = 8;
     struct QueuedFrame
     {
@@ -37,6 +39,9 @@ namespace
     DiscoveredPeer peers[kPeerCapacity];
     PendingEnrollment pendingEnrollments[kPendingEnrollmentCapacity];
     QueuedEnrollmentProof enrollmentQueue[kEnrollmentQueueCapacity];
+    CGMasterDiscovery::Event discoveryQueue[kDiscoveryQueueCapacity];
+    size_t discoveryHead = 0, discoveryCount = 0;
+    portMUX_TYPE discoveryMux = portMUX_INITIALIZER_UNLOCKED;
     size_t enrollmentHead = 0, enrollmentCount = 0;
     size_t queueHead = 0, queueCount = 0;
     portMUX_TYPE queueMux = portMUX_INITIALIZER_UNLOCKED;
@@ -112,8 +117,9 @@ namespace
                                unsigned(channel), macs[i][0], macs[i][1], macs[i][2],
                                macs[i][3], macs[i][4], macs[i][5]);
     }
-    void rememberPeer(const uint8_t *mac, const char *deviceId)
+    bool rememberPeer(const uint8_t *mac, const char *deviceId)
     {
+        bool changed = false;
         portENTER_CRITICAL(&peerMux);
         size_t slot = kPeerCapacity;
         for (size_t i = 0; i < kPeerCapacity; ++i)
@@ -121,6 +127,7 @@ namespace
             if (peers[i].used && memcmp(peers[i].mac, mac, 6) == 0)
             {
                 slot = i;
+                changed = strcmp(peers[i].deviceId, deviceId) != 0;
                 break;
             }
             if (!peers[i].used && slot == kPeerCapacity)
@@ -128,12 +135,34 @@ namespace
         }
         if (slot < kPeerCapacity)
         {
+            if (!peers[slot].used)
+                changed = true;
             memcpy(peers[slot].mac, mac, 6);
             strncpy(peers[slot].deviceId, deviceId, sizeof(peers[slot].deviceId) - 1);
             peers[slot].deviceId[sizeof(peers[slot].deviceId) - 1] = 0;
             peers[slot].used = true;
         }
         portEXIT_CRITICAL(&peerMux);
+        return changed;
+    }
+    bool enqueueDiscovery(const uint8_t *mac, const char *deviceId)
+    {
+        if (!mac || !deviceId || !deviceId[0])
+            return false;
+        bool ok = false;
+        portENTER_CRITICAL(&discoveryMux);
+        if (discoveryCount < kDiscoveryQueueCapacity)
+        {
+            const size_t tail = (discoveryHead + discoveryCount) % kDiscoveryQueueCapacity;
+            memset(&discoveryQueue[tail], 0, sizeof(discoveryQueue[tail]));
+            strncpy(discoveryQueue[tail].deviceId, deviceId, sizeof(discoveryQueue[tail].deviceId) - 1);
+            memcpy(discoveryQueue[tail].macAddress, mac, 6);
+            discoveryQueue[tail].hardware = 1;
+            ++discoveryCount;
+            ok = true;
+        }
+        portEXIT_CRITICAL(&discoveryMux);
+        return ok;
     }
     bool isDiscoveredPeer(const uint8_t *mac, const char *deviceId)
     {
@@ -289,7 +318,8 @@ namespace
                 Logger::warn("ESPNOW", "Could not register discovered node as ESP-NOW peer");
                 return;
             }
-            rememberPeer(mac, p.deviceId);
+            if (rememberPeer(mac, p.deviceId) && !enqueueDiscovery(mac, p.deviceId))
+                Logger::warnf("ESPNOW", "MQTT discovery queue full; node=%s will be announced after rediscovery", p.deviceId);
             Logger::infof("ESPNOW", "DISCOVERY_HELLO device=%s mac=%02X:%02X:%02X:%02X:%02X:%02X seq=%lu channel=%u (identity not authenticated)",
                           p.deviceId, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
                           static_cast<unsigned long>(p.sequence), unsigned(WiFi.channel()));
@@ -461,4 +491,30 @@ void masterEspNowConsumeEnrollmentProof()
         --enrollmentCount;
     }
     portEXIT_CRITICAL(&queueMux);
+}
+
+
+bool masterEspNowPeekDiscovery(CGMasterDiscovery::Event &out)
+{
+    bool ok = false;
+    portENTER_CRITICAL(&discoveryMux);
+    if (discoveryCount)
+    {
+        out = discoveryQueue[discoveryHead];
+        ok = true;
+    }
+    portEXIT_CRITICAL(&discoveryMux);
+    return ok;
+}
+
+void masterEspNowConsumeDiscovery()
+{
+    portENTER_CRITICAL(&discoveryMux);
+    if (discoveryCount)
+    {
+        memset(&discoveryQueue[discoveryHead], 0, sizeof(discoveryQueue[discoveryHead]));
+        discoveryHead = (discoveryHead + 1) % kDiscoveryQueueCapacity;
+        --discoveryCount;
+    }
+    portEXIT_CRITICAL(&discoveryMux);
 }
