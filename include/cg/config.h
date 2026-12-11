@@ -44,8 +44,8 @@ namespace Config
     constexpr char MASTER_DEVICE_ID[] = "CG-MASTER-00001";
     constexpr char MQTT_CLIENT_ID[] = "CG-MASTER-00001";
     // Replace both routing placeholders with the Master’s approved registry assignment.
-    constexpr char MQTT_SITE_ID[] = "CHANGE_ME_SITE_ID";
-    constexpr char MQTT_FLOOR_ID[] = "CHANGE_ME_FLOOR_ID";
+    constexpr char MQTT_SITE_ID[] = "EXPO_SITE";
+    constexpr char MQTT_FLOOR_ID[] = "FLOOR_1";
 
     // OTA remains unavailable until a local strong password is configured.
     constexpr const char *OTA_PASSWORD = CGSecrets::OTA_PASSWORD;
@@ -63,7 +63,10 @@ namespace Config
     // Keepalive is deliberately low-rate; application telemetry ACKs remain the primary signal.
     constexpr uint32_t ESPNOW_PING_INTERVAL_MS = 10000;
     constexpr uint32_t ESPNOW_PING_RESPONSE_TIMEOUT_MS = 4000;
-    constexpr uint32_t ESPNOW_LINK_LOSS_TIMEOUT_MS = 30000;
+    // Allow transient PONG loss without prematurely unpairing and hopping channels.
+    constexpr uint32_t ESPNOW_LINK_LOSS_TIMEOUT_MS = 90000;
+    // On link loss, retry HELLO on the last paired channel before scanning 1-13.
+    constexpr uint32_t ESPNOW_REDISCOVERY_HOLD_MS = 10000;
     constexpr uint32_t SENSOR_SERIAL_LOG_INTERVAL_MS = 30000;
     constexpr uint32_t SERIAL_BAUD_RATE = 115200;
     constexpr uint32_t SERIAL_STARTUP_WAIT_MS = 1500;
