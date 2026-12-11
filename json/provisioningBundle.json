@@ -1,0 +1,23 @@
+{
+  "nodemcu_1": {
+    "format": "campus-guardian-device-provisioning/v1",
+    "deviceId": "CG-PEND-4DD65635F3E43B1F",
+    "deviceKey": "cxyzN39ES4KIt2XSK3JsXXSQp5j4I3drgqNmzgLhP0I",
+    "keyVersion": 1,
+    "algorithm": "HMAC-SHA-256"
+  },
+  "nodemcu_2": {
+    "format": "campus-guardian-device-provisioning/v1",
+    "deviceId": "CG-PEND-F3946A5BDBAE7BE7",
+    "deviceKey": "FW6j720cD0Bk1bQ3PutuVV6EYdPp4T45CZXKuY6ZOtw",
+    "keyVersion": 1,
+    "algorithm": "HMAC-SHA-256"
+  },
+  "nodemcu_3": {
+    "format": "campus-guardian-device-provisioning/v1",
+    "deviceId": "CG-PEND-0023FD451A10DEED",
+    "deviceKey": "m0P-6JHGZuqn-hTQwGRu0MjkwAOyNF-tSv6mY9P3Itw",
+    "keyVersion": 1,
+    "algorithm": "HMAC-SHA-256"
+  }
+}
