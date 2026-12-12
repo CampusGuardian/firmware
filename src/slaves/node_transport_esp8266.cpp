@@ -39,6 +39,7 @@ namespace
     uint32_t lastSensorLogMs = 0;
     CGSensorManager::Sample sensorSample{};
     bool haveRoomReadings = false;
+    bool haveWaterReadings = false;
 
     bool sendHello()
     {
@@ -430,6 +431,8 @@ void nodeTransportLoop()
     const uint32_t now = millis();
     if (CGSensorManager::readIfDue(sensorSample))
     {
+        if (sensorSample.profile == CGProfile::Type::Room && sensorSample.roomUpdated) haveRoomReadings = true;
+        if (sensorSample.profile == CGProfile::Type::Water && sensorSample.waterUpdated) haveWaterReadings = true;
         const bool sensorLogDue = lastSensorLogMs == 0 ||
                                   now - lastSensorLogMs >= Config::SENSOR_SERIAL_LOG_INTERVAL_MS;
         if (sensorLogDue && sensorSample.profile == CGProfile::Type::Room && sensorSample.roomUpdated)
@@ -536,16 +539,26 @@ void nodeTransportLoop()
     lastSendMs = now;
     CGProtocol::Packet packet{};
     const bool roomProfile = CGProfileManager::current() == CGProfile::Type::Room;
-    // Runtime frame v1 has only three untyped float slots. Room keeps its existing
-    // mapping. Water nodes send an authenticated heartbeat only until a typed
-    // profile-aware runtime payload is agreed with the Master/backend.
-    CGProtocol::initializePacket(packet, roomProfile ? CGProtocol::kPacketTelemetry : CGProtocol::kPacketHeartbeat,
+    const bool telemetryReady = roomProfile ? haveRoomReadings : haveWaterReadings;
+    CGProtocol::initializePacket(packet, telemetryReady ? CGProtocol::kPacketTelemetry : CGProtocol::kPacketHeartbeat,
                                  deviceId, ++sequenceNumber, now);
     if (roomProfile && haveRoomReadings)
     {
         packet.value1 = sensorSample.room.temperatureC;
         packet.value2 = sensorSample.room.humidityPct;
         packet.value3 = static_cast<float>(sensorSample.room.mq135RawAdc);
+    }
+    else if (!roomProfile && haveWaterReadings)
+    {
+        // Water v1 slots: flow L/min, cumulative litres, packed status.
+        // packedStatus = totalPulses*4 + floatActive*2 + lm393Active.
+        // Float32 exactly represents integers up to 2^24; saturate safely.
+        const uint32_t pulses = sensorSample.water.totalPulses > 4194303UL ? 4194303UL : sensorSample.water.totalPulses;
+        const uint32_t flags = (sensorSample.water.floatActive ? 2UL : 0UL) |
+                               (sensorSample.water.lm393Active ? 1UL : 0UL);
+        packet.value1 = sensorSample.water.flowLitresPerMinute;
+        packet.value2 = sensorSample.water.totalLitres;
+        packet.value3 = static_cast<float>(pulses * 4UL + flags);
     }
     uint8_t frame[CGRuntimeFrame::kMaxFrameSize];
     size_t frameLength = 0;
@@ -561,11 +574,16 @@ void nodeTransportLoop()
     memset(frame, 0, sizeof(frame));
     if (result != 0)
         Serial.printf("[WARN]: Heartbeat enqueue failed=%d seq=%lu\n", result, static_cast<unsigned long>(packet.sequence));
-    else if (roomProfile)
+    else if (telemetryReady && roomProfile)
         Serial.printf("[INFO]: AUTHENTICATED_ROOM_TELEMETRY_QUEUED seq=%lu tempC=%.1f humidityPct=%.1f mq135RawAdc=%.0f keyVersion=%lu\n",
                       static_cast<unsigned long>(packet.sequence), packet.value1, packet.value2, packet.value3,
                       static_cast<unsigned long>(deviceKeyVersion));
+    else if (telemetryReady)
+        Serial.printf("[INFO]: AUTHENTICATED_WATER_TELEMETRY_QUEUED seq=%lu flowLpm=%.3f totalLitres=%.3f packedStatus=%.0f keyVersion=%lu\n",
+                      static_cast<unsigned long>(packet.sequence), packet.value1, packet.value2, packet.value3,
+                      static_cast<unsigned long>(deviceKeyVersion));
     else
-        Serial.printf("[INFO]: AUTHENTICATED_WATER_HEARTBEAT_QUEUED seq=%lu (water readings remain local until typed protocol support)\n",
-                      static_cast<unsigned long>(packet.sequence));
+        Serial.printf("[INFO]: AUTHENTICATED_HEARTBEAT_QUEUED seq=%lu profile=%s keyVersion=%lu\n",
+                      static_cast<unsigned long>(packet.sequence), roomProfile ? "ROOM" : "WATER",
+                      static_cast<unsigned long>(deviceKeyVersion));
 }
