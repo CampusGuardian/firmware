@@ -323,42 +323,68 @@ namespace
         uint8_t frame[CGProvisioningFrame::kFrameSize]{};
         uint8_t source[6]{};
         noInterrupts();
-        memcpy(frame,pendingProvisionFrame,sizeof(frame));
-        memcpy(source,pendingProvisionMac,sizeof(source));
-        pendingProvisionReady=false;
+        memcpy(frame, pendingProvisionFrame, sizeof(frame));
+        memcpy(source, pendingProvisionMac, sizeof(source));
+        pendingProvisionReady = false;
         interrupts();
+
         CGProvisioningFrame::Message install{};
-        if (!paired || memcmp(source,masterMac,6)!=0 ||
-            !CGProvisioningFrame::decode(frame,sizeof(frame),install) ||
-            install.type!=CGProvisioningFrame::kInstall || strcmp(install.deviceId,deviceId)!=0) {
-            memset(frame,0,sizeof(frame)); return;
+        if (!paired || memcmp(source, masterMac, 6) != 0 ||
+            !CGProvisioningFrame::decode(frame, sizeof(frame), install) ||
+            install.type != CGProvisioningFrame::kInstall ||
+            strcmp(install.deviceId, deviceId) != 0) {
+            memset(frame, 0, sizeof(frame));
+            return;
         }
-        bool stored=false;
-        if (hasDeviceKey && deviceKeyVersion==install.keyVersion &&
-            memcmp(deviceKey,install.deviceKey,32)==0) stored=true;
-        else if (!hasDeviceKey) stored=CGIdentityStore::provision(install.deviceId,install.deviceKey,install.keyVersion);
-        uint32_t newBoot=bootCounter;
-        if (stored && !hasDeviceKey) stored=CGIdentityStore::incrementBootCounter(newBoot);
+
+        const bool identicalCredential =
+            hasDeviceKey &&
+            deviceKeyVersion == install.keyVersion &&
+            memcmp(deviceKey, install.deviceKey, 32) == 0;
+        const bool validUpgrade =
+            !hasDeviceKey || install.keyVersion > deviceKeyVersion;
+        bool stored = identicalCredential;
+        if (!identicalCredential && validUpgrade) {
+            stored = CGIdentityStore::provision(
+                install.deviceId, install.deviceKey, install.keyVersion);
+            if (stored) {
+                uint32_t newBoot = 0;
+                if (!CGIdentityStore::incrementBootCounter(newBoot)) {
+                    CGNodeLogger::println("[ERROR]: New key persisted but boot-counter update failed; restarting to reload identity");
+                    memset(install.deviceKey, 0, sizeof(install.deviceKey));
+                    memset(frame, 0, sizeof(frame));
+                    delay(100);
+                    ESP.restart();
+                    return;
+                }
+                memcpy(deviceKey, install.deviceKey, 32);
+                deviceKeyVersion = install.keyVersion;
+                bootCounter = newBoot;
+                hasDeviceKey = true;
+                CGIdentityStore::fillRandom(bootId, sizeof(bootId));
+            }
+        }
         if (!stored) {
             CGNodeLogger::println("[ERROR]: Provisioning rejected or EEPROM write/read-back failed");
-            memset(install.deviceKey,0,32); memset(frame,0,sizeof(frame)); return;
+            memset(install.deviceKey, 0, sizeof(install.deviceKey));
+            memset(frame, 0, sizeof(frame));
+            return;
         }
-        if (!hasDeviceKey) {
-            memcpy(deviceKey,install.deviceKey,32); deviceKeyVersion=install.keyVersion;
-            bootCounter=newBoot; hasDeviceKey=true;
-            CGIdentityStore::fillRandom(bootId,sizeof(bootId));
-        }
+
         CGProvisioningFrame::Message ack{};
-        ack.type=CGProvisioningFrame::kAck;
-        strncpy(ack.deviceId,deviceId,sizeof(ack.deviceId)-1);
-        memcpy(ack.transactionId,install.transactionId,sizeof(ack.transactionId));
-        ack.keyVersion=deviceKeyVersion;
-        uint8_t response[CGProvisioningFrame::kFrameSize]{}; size_t responseLength=0;
-        const bool encoded=CGProvisioningFrame::encode(ack,response,sizeof(response),responseLength);
-                const int sent=encoded?esp_now_send(masterMac,response,static_cast<uint8_t>(responseLength)):-1;
-        CGNodeLogger::printf("[INFO]: PROVISIONING_STORED device=%s keyVersion=%lu ack=%d\\n",
-                      deviceId,static_cast<unsigned long>(deviceKeyVersion),static_cast<int>(sent));
-        memset(install.deviceKey,0,32); memset(response,0,sizeof(response)); memset(frame,0,sizeof(frame));
+        ack.type = CGProvisioningFrame::kAck;
+        strncpy(ack.deviceId, deviceId, sizeof(ack.deviceId) - 1);
+        memcpy(ack.transactionId, install.transactionId, sizeof(ack.transactionId));
+        ack.keyVersion = deviceKeyVersion;
+        uint8_t response[CGProvisioningFrame::kFrameSize]{};
+        size_t responseLength = 0;
+        const bool encoded = CGProvisioningFrame::encode(
+            ack, response, sizeof(response), responseLength);
+        const int sent = encoded ? esp_now_send(masterMac, response, static_cast<uint8_t>(responseLength)) : -1;
+        CGNodeLogger::printf("[INFO]: PROVISIONING_STORED device=%s keyVersion=%lu ack=%d\\n", deviceId, static_cast<unsigned long>(deviceKeyVersion), static_cast<int>(sent));
+        memset(install.deviceKey, 0, sizeof(install.deviceKey));
+        memset(response, 0, sizeof(response));
+        memset(frame, 0, sizeof(frame));
     }
 }
 

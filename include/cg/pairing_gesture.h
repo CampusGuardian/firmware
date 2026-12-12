@@ -51,10 +51,6 @@ namespace CGPairingGesture
 #else
 namespace CGPairingGesture
 {
-    // Keep the same initial pairing-intent window on ESP32 and ESP32-C3.
-    // The reset-gesture detector itself is ESP8266-specific; these boards
-    // currently do not implement RTC-backed triple-reset detection.
-    constexpr uint32_t kPairingWindowMs = 60000UL;
     inline bool begin(bool) { return false; }
 }
 #endif
