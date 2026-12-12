@@ -503,7 +503,8 @@ bool masterMqttPublishDiscovery(const CGMasterDiscovery::Event &event)
     snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
              event.macAddress[0], event.macAddress[1], event.macAddress[2],
              event.macAddress[3], event.macAddress[4], event.macAddress[5]);
-    const char *hardware = "ESP8266";
+    const char *hardware = event.hardware == 3 ? "ESP32_C3" :
+                           event.hardware == 2 ? "ESP32" : "ESP8266";
     char payload[320];
     const int n = snprintf(payload, sizeof(payload),
         "{\"type\":\"node.discovered\",\"schemaVersion\":1,\"masterId\":\"%s\",\"deviceId\":\"%s\",\"macAddress\":\"%s\",\"hardware\":\"%s\"}",

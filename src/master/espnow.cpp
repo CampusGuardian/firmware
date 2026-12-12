@@ -3,6 +3,7 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <esp_idf_version.h>
+#include <esp_system.h>
 #include <cstring>
 #include "cg/espnow_protocol.h"
 #include "cg/runtime_frame.h"
@@ -10,6 +11,8 @@
 #include "cg/master_enrollment_relay.h"
 #include "cg/logger.h"
 #include "cg/master_discovery.h"
+#include "cg/provisioning_frame.h"
+#include "cg/master_provisioning.h"
 
 namespace
 {
@@ -51,6 +54,52 @@ namespace
     uint32_t lastInitAttemptMs = 0;
     uint8_t lastRadioChannel = 0;
 
+    struct PendingProvisioning {
+        bool active = false;
+        char deviceId[CGProvisioningFrame::kIdBytes]{};
+        uint8_t mac[6]{};
+        uint8_t transactionId[CGProvisioningFrame::kTxnBytes]{};
+        uint32_t keyVersion = 0;
+        uint32_t expiresAtMs = 0;
+    };
+    PendingProvisioning pendingProvisioning{};
+    char provisioningStatus[128] = "IDLE";
+    portMUX_TYPE provisioningMux = portMUX_INITIALIZER_UNLOCKED;
+
+    void setProvisioningStatus(const char *status) {
+        portENTER_CRITICAL(&provisioningMux);
+        strncpy(provisioningStatus, status ? status : "ERROR", sizeof(provisioningStatus)-1);
+        provisioningStatus[sizeof(provisioningStatus)-1] = 0;
+        portEXIT_CRITICAL(&provisioningMux);
+    }
+
+    bool decodeProvisioningKey(const char *encoded, uint8_t out[32]) {
+        if (!encoded || !out) return false;
+        // Backend sends unpadded base64url. Decode exactly 32 bytes.
+        uint32_t accumulator = 0;
+        int bits = 0;
+        size_t written = 0;
+        for (const char *p = encoded; *p; ++p) {
+            const char c = *p;
+            int value = -1;
+            if (c >= 'A' && c <= 'Z') value = c - 'A';
+            else if (c >= 'a' && c <= 'z') value = c - 'a' + 26;
+            else if (c >= '0' && c <= '9') value = c - '0' + 52;
+            else if (c == '-' || c == '+') value = 62;
+            else if (c == '_' || c == '/') value = 63;
+            else if (c == '=') break;
+            else { memset(out, 0, 32); return false; }
+            accumulator = (accumulator << 6) | static_cast<uint32_t>(value);
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                if (written >= 32) { memset(out, 0, 32); return false; }
+                out[written++] = static_cast<uint8_t>((accumulator >> bits) & 0xFFu);
+            }
+        }
+        if (written != 32) { memset(out, 0, 32); return false; }
+        return true;
+    }
     bool addPeer(const uint8_t *mac)
     {
         if (!mac)
@@ -145,7 +194,7 @@ namespace
         portEXIT_CRITICAL(&peerMux);
         return changed;
     }
-    bool enqueueDiscovery(const uint8_t *mac, const char *deviceId)
+    bool enqueueDiscovery(const uint8_t *mac, const char *deviceId, uint8_t hardware)
     {
         if (!mac || !deviceId || !deviceId[0])
             return false;
@@ -157,7 +206,7 @@ namespace
             memset(&discoveryQueue[tail], 0, sizeof(discoveryQueue[tail]));
             strncpy(discoveryQueue[tail].deviceId, deviceId, sizeof(discoveryQueue[tail].deviceId) - 1);
             memcpy(discoveryQueue[tail].macAddress, mac, 6);
-            discoveryQueue[tail].hardware = 1;
+            discoveryQueue[tail].hardware = hardware;
             ++discoveryCount;
             ok = true;
         }
@@ -282,6 +331,35 @@ namespace
     {
         if (!mac || !data || len <= 0)
             return;
+        if (static_cast<size_t>(len) == CGProvisioningFrame::kFrameSize)
+        {
+            CGProvisioningFrame::Message ack{};
+            if (!CGProvisioningFrame::decode(data, static_cast<size_t>(len), ack) ||
+                ack.type != CGProvisioningFrame::kAck) {
+                Logger::warn("ESPNOW", "Malformed node provisioning acknowledgement rejected");
+                return;
+            }
+            bool matched = false;
+            portENTER_CRITICAL(&provisioningMux);
+            if (pendingProvisioning.active &&
+                memcmp(pendingProvisioning.mac, mac, 6) == 0 &&
+                strcmp(pendingProvisioning.deviceId, ack.deviceId) == 0 &&
+                pendingProvisioning.keyVersion == ack.keyVersion &&
+                memcmp(pendingProvisioning.transactionId, ack.transactionId, CGProvisioningFrame::kTxnBytes) == 0) {
+                snprintf(provisioningStatus, sizeof(provisioningStatus),
+                         "NODE_KEY_INSTALLED;%s;KEY_VERSION=%lu", ack.deviceId,
+                         static_cast<unsigned long>(ack.keyVersion));
+                pendingProvisioning.active = false;
+                matched = true;
+            }
+            portEXIT_CRITICAL(&provisioningMux);
+            if (matched)
+                Logger::infof("ESPNOW", "NODE_PROVISIONING_ACK device=%s keyVersion=%lu",
+                              ack.deviceId, static_cast<unsigned long>(ack.keyVersion));
+            else
+                Logger::warn("ESPNOW", "Unmatched node provisioning acknowledgement rejected");
+            return;
+        }
         if (static_cast<size_t>(len) == CGEnrollmentFrame::kFrameSize)
         {
             (void)acceptEnrollmentProof(mac, data, static_cast<size_t>(len));
@@ -318,10 +396,13 @@ namespace
                 Logger::warn("ESPNOW", "Could not register discovered node as ESP-NOW peer");
                 return;
             }
-            if (rememberPeer(mac, p.deviceId) && !enqueueDiscovery(mac, p.deviceId))
+            const uint8_t hardware = (p.value1 >= 0.5f && p.value1 < 1.5f) ? 1 :
+                                     (p.value1 >= 1.5f && p.value1 < 2.5f) ? 2 :
+                                     (p.value1 >= 2.5f && p.value1 < 3.5f) ? 3 : 1;
+            if (rememberPeer(mac, p.deviceId) && !enqueueDiscovery(mac, p.deviceId, hardware))
                 Logger::warnf("ESPNOW", "MQTT discovery queue full; node=%s will be announced after rediscovery", p.deviceId);
-            Logger::infof("ESPNOW", "DISCOVERY_HELLO device=%s mac=%02X:%02X:%02X:%02X:%02X:%02X seq=%lu channel=%u (identity not authenticated)",
-                          p.deviceId, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+            Logger::infof("ESPNOW", "DISCOVERY_HELLO device=%s hardware=%u mac=%02X:%02X:%02X:%02X:%02X:%02X seq=%lu channel=%u (identity not authenticated)",
+                          p.deviceId, unsigned(hardware), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
                           static_cast<unsigned long>(p.sequence), unsigned(WiFi.channel()));
             sendReply(mac, CGProtocol::kPacketHelloAck, p.sequence);
             return;
@@ -538,4 +619,66 @@ void masterEspNowConsumeDiscovery()
         --discoveryCount;
     }
     portEXIT_CRITICAL(&discoveryMux);
+}
+
+
+bool masterEspNowProvisionNode(const char *deviceId, const char *deviceKeyBase64Url, uint32_t keyVersion)
+{
+    if (!espNowReady || !deviceId || !deviceKeyBase64Url || keyVersion==0) return false;
+    uint8_t key[32]{};
+    if (!decodeProvisioningKey(deviceKeyBase64Url,key)) return false;
+    uint8_t peerMac[6]{};
+    if (findPeerByDeviceId(deviceId,peerMac)<0 || !addPeer(peerMac)) {
+        memset(key,0,sizeof(key)); setProvisioningStatus("ERROR;NODE_NOT_DISCOVERED"); return false;
+    }
+    CGProvisioningFrame::Message install{};
+    install.type=CGProvisioningFrame::kInstall;
+    strncpy(install.deviceId,deviceId,sizeof(install.deviceId)-1);
+    install.keyVersion=keyVersion;
+    memcpy(install.deviceKey,key,32);
+    for(size_t i=0;i<sizeof(install.transactionId);++i) install.transactionId[i]=uint8_t(esp_random()&0xFFu);
+    uint8_t frame[CGProvisioningFrame::kFrameSize]{}; size_t frameLength=0;
+    const bool encoded=CGProvisioningFrame::encode(install,frame,sizeof(frame),frameLength);
+    if (!encoded) { memset(key,0,32); memset(install.deviceKey,0,32); return false; }
+    portENTER_CRITICAL(&provisioningMux);
+    if (pendingProvisioning.active &&
+        static_cast<int32_t>(pendingProvisioning.expiresAtMs-millis())<=0) {
+        pendingProvisioning.active=false;
+        strncpy(provisioningStatus,"ERROR;NODE_ACK_TIMEOUT",sizeof(provisioningStatus)-1);
+    }
+    if (pendingProvisioning.active) {
+        portEXIT_CRITICAL(&provisioningMux);
+        memset(key,0,32); memset(install.deviceKey,0,32); memset(frame,0,sizeof(frame));
+        setProvisioningStatus("ERROR;ANOTHER_PROVISIONING_IN_PROGRESS"); return false;
+    }
+    strncpy(pendingProvisioning.deviceId,deviceId,sizeof(pendingProvisioning.deviceId)-1);
+    memcpy(pendingProvisioning.mac,peerMac,6);
+    memcpy(pendingProvisioning.transactionId,install.transactionId,sizeof(install.transactionId));
+    pendingProvisioning.keyVersion=keyVersion;
+    pendingProvisioning.expiresAtMs=millis()+20000u;
+    pendingProvisioning.active=true;
+    strncpy(provisioningStatus,"NODE_KEY_SENT;WAITING_FOR_EEPROM_ACK",sizeof(provisioningStatus)-1);
+    portEXIT_CRITICAL(&provisioningMux);
+    const esp_err_t sent=esp_now_send(peerMac,frame,frameLength);
+    memset(key,0,32); memset(install.deviceKey,0,32); memset(frame,0,sizeof(frame));
+    if (sent!=ESP_OK) {
+        portENTER_CRITICAL(&provisioningMux); pendingProvisioning.active=false; portEXIT_CRITICAL(&provisioningMux);
+        setProvisioningStatus("ERROR;ESPNOW_SEND_FAILED");
+        Logger::warnf("ESPNOW","NODE_PROVISIONING_SEND_FAILED err=%d",int(sent)); return false;
+    }
+    Logger::infof("ESPNOW","NODE_PROVISIONING_TX_QUEUED device=%s mac=%02X:%02X:%02X:%02X:%02X:%02X keyVersion=%lu",
+                  deviceId,peerMac[0],peerMac[1],peerMac[2],peerMac[3],peerMac[4],peerMac[5],
+                  static_cast<unsigned long>(keyVersion));
+    return true;
+}
+bool masterEspNowGetProvisioningStatus(char *out,size_t capacity) {
+    if(!out||capacity==0) return false;
+    portENTER_CRITICAL(&provisioningMux);
+    if (pendingProvisioning.active &&
+        static_cast<int32_t>(pendingProvisioning.expiresAtMs-millis())<=0) {
+        pendingProvisioning.active=false;
+        strncpy(provisioningStatus,"ERROR;NODE_ACK_TIMEOUT",sizeof(provisioningStatus)-1);
+    }
+    strncpy(out,provisioningStatus,capacity-1); out[capacity-1]=0;
+    portEXIT_CRITICAL(&provisioningMux); return true;
 }
