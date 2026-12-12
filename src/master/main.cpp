@@ -8,6 +8,7 @@
 #include "cg/master_discovery.h"
 
 void masterBleBegin();
+void masterBleLoop();
 void masterEspNowBegin();
 void masterEspNowLoop();
 bool masterEspNowPeekFrame(uint8_t *out, size_t capacity, size_t &length);
@@ -41,6 +42,7 @@ void setup()
 
 void loop()
 {
+    masterBleLoop();
     masterEspNowLoop();
     masterMqttLoop();
 
