@@ -580,7 +580,7 @@ bool masterMqttPublishRuntimeFrame(const uint8_t *frame, size_t frameLength)
     }
     const bool ok = mqttClient.publish(topic, payload, false);
     if (ok)
-        Logger::infof("MQTT", "Relayed HMAC-protected frame device=%s boot=%lu seq=%lu (backend verification pending)", view.deviceId, static_cast<unsigned long>(view.bootCounter), static_cast<unsigned long>(view.sequence));
+        Logger::infof("MQTT", "Relayed authenticated frame device=%s boot=%lu seq=%lu (backend verifies HMAC)", view.deviceId, static_cast<unsigned long>(view.bootCounter), static_cast<unsigned long>(view.sequence));
     else
         Logger::warnf("MQTT", "Runtime frame publish failed; state=%d", mqttClient.state());
     return ok;

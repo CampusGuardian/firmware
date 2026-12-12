@@ -53,10 +53,22 @@ namespace CGMasterEnrollmentRelay
         const int slot = reserveSlot(slots, capacity, challenge.sessionId, nowMs);
         if (slot < 0)
             return false;
-        slots[slot].challenge = challenge;
-        memcpy(slots[slot].mac, mac, 6);
-        slots[slot].expiresAtMs = nowMs + ttlMs;
-        slots[slot].used = true;
+
+        // A session ID is a one-challenge binding. A retransmission may repeat the
+        // exact challenge for the same peer, but must never replace it with a new
+        // challenge or move it to another MAC address. Otherwise a delayed proof
+        // could be rebound to attacker-controlled session material.
+        Pending &pending = slots[slot];
+        if (pending.used && !expired(pending.expiresAtMs, nowMs))
+        {
+            return sameChallenge(pending.challenge, challenge) &&
+                   memcmp(pending.mac, mac, 6) == 0;
+        }
+
+        pending.challenge = challenge;
+        memcpy(pending.mac, mac, 6);
+        pending.expiresAtMs = nowMs + ttlMs;
+        pending.used = true;
         return true;
     }
 

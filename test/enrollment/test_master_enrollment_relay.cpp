@@ -29,7 +29,16 @@ int main()
     const uint8_t wrongMac[6] = {6, 5, 4, 3, 2, 1};
     auto challenge = sample(CGEnrollmentFrame::kChallenge);
     assert(CGMasterEnrollmentRelay::remember(slots, 2, challenge, mac, 1500, 1000));
-    assert(!CGMasterEnrollmentRelay::remember(slots, 2, challenge, mac, 1701, 1000)); // >600 seconds rejected
+    assert(!CGMasterEnrollmentRelay::remember(slots, 2, challenge, mac, 600001, 1000)); // >600 seconds rejected
+
+    // Same session may be retransmitted only byte-for-byte for the same peer.
+    const uint32_t originalExpiry = slots[0].expiresAtMs;
+    assert(CGMasterEnrollmentRelay::remember(slots, 2, challenge, mac, 5000, 1200));
+    assert(slots[0].expiresAtMs == originalExpiry); // retry cannot extend challenge lifetime
+    auto replacement = challenge;
+    replacement.challenge[0] ^= 0x01;
+    assert(!CGMasterEnrollmentRelay::remember(slots, 2, replacement, mac, 1500, 1200));
+    assert(!CGMasterEnrollmentRelay::remember(slots, 2, challenge, wrongMac, 1500, 1200));
 
     auto proof = sample(CGEnrollmentFrame::kProof);
     uint8_t frame[CGEnrollmentFrame::kFrameSize];
@@ -38,7 +47,7 @@ int main()
     CGEnrollmentFrame::Message decoded{};
 
     assert(!CGMasterEnrollmentRelay::acceptProof(slots, 2, wrongMac, frame, length, 1100, decoded, false));
-    assert(!CGMasterEnrollmentRelay::acceptProof(slots, 2, mac, frame, length, 2001, decoded, false));
+    assert(!CGMasterEnrollmentRelay::acceptProof(slots, 2, mac, frame, length, 2601, decoded, false));
     assert(slots[0].used == false); // expired entries are invalidated
 
     assert(CGMasterEnrollmentRelay::remember(slots, 2, challenge, mac, 1500, 1000));
