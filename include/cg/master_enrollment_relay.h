@@ -10,9 +10,14 @@ namespace CGMasterEnrollmentRelay
     {
         CGEnrollmentFrame::Message challenge{};
         uint8_t mac[6]{};
-        uint32_t expiresAtUnix = 0;
+        uint32_t expiresAtMs = 0;
         bool used = false;
     };
+
+    inline bool expired(uint32_t deadlineMs, uint32_t nowMs)
+    {
+        return static_cast<int32_t>(deadlineMs - nowMs) <= 0;
+    }
 
     inline bool sameChallenge(const CGEnrollmentFrame::Message &a, const CGEnrollmentFrame::Message &b)
     {
@@ -24,7 +29,7 @@ namespace CGMasterEnrollmentRelay
                memcmp(a.challenge, b.challenge, 32) == 0;
     }
 
-    inline int reserveSlot(Pending *slots, size_t capacity, const char *sessionId, uint32_t nowUnix)
+    inline int reserveSlot(Pending *slots, size_t capacity, const char *sessionId, uint32_t nowMs)
     {
         if (!slots || !sessionId)
             return -1;
@@ -33,30 +38,30 @@ namespace CGMasterEnrollmentRelay
         {
             if (slots[i].used && strcmp(slots[i].challenge.sessionId, sessionId) == 0)
                 return static_cast<int>(i);
-            if ((!slots[i].used || slots[i].expiresAtUnix <= nowUnix) && freeSlot < 0)
+            if ((!slots[i].used || expired(slots[i].expiresAtMs, nowMs)) && freeSlot < 0)
                 freeSlot = static_cast<int>(i);
         }
         return freeSlot;
     }
 
     inline bool remember(Pending *slots, size_t capacity, const CGEnrollmentFrame::Message &challenge,
-                         const uint8_t mac[6], uint32_t expiresAtUnix, uint32_t nowUnix)
+                         const uint8_t mac[6], uint32_t ttlMs, uint32_t nowMs)
     {
         if (!slots || !mac || challenge.type != CGEnrollmentFrame::kChallenge ||
-            expiresAtUnix <= nowUnix || expiresAtUnix - nowUnix > 600)
+            ttlMs == 0 || ttlMs > 600000)
             return false;
-        const int slot = reserveSlot(slots, capacity, challenge.sessionId, nowUnix);
+        const int slot = reserveSlot(slots, capacity, challenge.sessionId, nowMs);
         if (slot < 0)
             return false;
         slots[slot].challenge = challenge;
         memcpy(slots[slot].mac, mac, 6);
-        slots[slot].expiresAtUnix = expiresAtUnix;
+        slots[slot].expiresAtMs = nowMs + ttlMs;
         slots[slot].used = true;
         return true;
     }
 
     inline bool acceptProof(Pending *slots, size_t capacity, const uint8_t mac[6],
-                            const uint8_t *frame, size_t frameLength, uint32_t nowUnix,
+                            const uint8_t *frame, size_t frameLength, uint32_t nowMs,
                             CGEnrollmentFrame::Message &out, bool consume = true)
     {
         if (!slots || !mac || !frame)
@@ -69,7 +74,7 @@ namespace CGMasterEnrollmentRelay
             Pending &pending = slots[i];
             if (!pending.used)
                 continue;
-            if (pending.expiresAtUnix <= nowUnix)
+            if (expired(pending.expiresAtMs, nowMs))
             {
                 pending.used = false;
                 continue;
@@ -84,6 +89,7 @@ namespace CGMasterEnrollmentRelay
         }
         return false;
     }
+
     inline void consumeSession(Pending *slots, size_t capacity, const char *sessionId)
     {
         if (!slots || !sessionId)

@@ -55,7 +55,7 @@ namespace Config
     // the actual channel assigned to the Windows hotspot; do not hard-code it here.
     constexpr uint8_t ESPNOW_SCAN_CHANNEL_MIN = 1;
     constexpr uint8_t ESPNOW_SCAN_CHANNEL_MAX = 13;
-    constexpr uint32_t ESPNOW_SCAN_DWELL_MS = 450;
+    constexpr uint32_t ESPNOW_SCAN_DWELL_MS = 250;
     constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 30000;
     constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
     constexpr uint32_t MQTT_RECONNECT_INTERVAL_MS = 5000;
@@ -64,9 +64,9 @@ namespace Config
     constexpr uint32_t ESPNOW_PING_INTERVAL_MS = 10000;
     constexpr uint32_t ESPNOW_PING_RESPONSE_TIMEOUT_MS = 4000;
     // Allow transient PONG loss without prematurely unpairing and hopping channels.
-    constexpr uint32_t ESPNOW_LINK_LOSS_TIMEOUT_MS = 90000;
+    constexpr uint32_t ESPNOW_LINK_LOSS_TIMEOUT_MS = 20000;
     // On link loss, retry HELLO on the last paired channel before scanning 1-13.
-    constexpr uint32_t ESPNOW_REDISCOVERY_HOLD_MS = 10000;
+    constexpr uint32_t ESPNOW_REDISCOVERY_HOLD_MS = 1000;
     constexpr uint32_t SENSOR_SERIAL_LOG_INTERVAL_MS = 30000;
     constexpr uint32_t SERIAL_BAUD_RATE = 115200;
     constexpr uint32_t SERIAL_STARTUP_WAIT_MS = 1500;

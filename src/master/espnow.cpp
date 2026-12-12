@@ -232,7 +232,7 @@ namespace
             Logger::warn("ESPNOW", "Malformed enrollment proof frame rejected");
             return false;
         }
-        const uint32_t now = static_cast<uint32_t>(time(nullptr));
+        const uint32_t now = millis();
         uint8_t expectedMac[6];
         const int peerIndex = findPeerByDeviceId(proof.deviceId, expectedMac);
         if (peerIndex < 0 || memcmp(expectedMac, mac, 6) != 0)
@@ -435,25 +435,40 @@ void masterEspNowConsumeFrame()
     portEXIT_CRITICAL(&queueMux);
 }
 
-bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &challenge, uint32_t expiresAtUnix)
+bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &challenge, uint32_t ttlMs)
 {
-    if (!espNowReady || challenge.type != CGEnrollmentFrame::kChallenge || expiresAtUnix <= static_cast<uint32_t>(time(nullptr)))
+    if (!espNowReady || challenge.type != CGEnrollmentFrame::kChallenge || ttlMs == 0 || ttlMs > 600000)
         return false;
     uint8_t peerMac[6];
-    if (findPeerByDeviceId(challenge.deviceId, peerMac) < 0 || !addPeer(peerMac))
+    if (findPeerByDeviceId(challenge.deviceId, peerMac) < 0)
+    {
+        Logger::warnf("ESPNOW", "ENROLL_RELAY_FAIL reason=NODE_NOT_DISCOVERED device=%s", challenge.deviceId);
         return false;
-    const uint32_t now = static_cast<uint32_t>(time(nullptr));
+    }
+    if (!addPeer(peerMac))
+    {
+        Logger::warnf("ESPNOW", "ENROLL_RELAY_FAIL reason=PEER_REGISTER_FAILED device=%s mac=%02X:%02X:%02X:%02X:%02X:%02X",
+                      challenge.deviceId, peerMac[0], peerMac[1], peerMac[2], peerMac[3], peerMac[4], peerMac[5]);
+        return false;
+    }
+    const uint32_t now = millis();
     portENTER_CRITICAL(&pendingMux);
     const int slot = CGMasterEnrollmentRelay::reserveSlot(pendingEnrollments, kPendingEnrollmentCapacity, challenge.sessionId, now);
-    const bool slotAvailable = slot >= 0 && (!pendingEnrollments[slot].used || pendingEnrollments[slot].expiresAtUnix <= now);
-    const bool remembered = slotAvailable && CGMasterEnrollmentRelay::remember(pendingEnrollments, kPendingEnrollmentCapacity, challenge, peerMac, expiresAtUnix, now);
+    // Reuse the existing slot when this exact session is retried.
+    const bool remembered = slot >= 0 &&
+        CGMasterEnrollmentRelay::remember(pendingEnrollments, kPendingEnrollmentCapacity,
+                                          challenge, peerMac, ttlMs, now);
     portEXIT_CRITICAL(&pendingMux);
     if (!remembered)
+    {
+        Logger::warnf("ESPNOW", "ENROLL_RELAY_FAIL reason=PENDING_SLOT_UNAVAILABLE device=%s", challenge.deviceId);
         return false;
+    }
     uint8_t frame[CGEnrollmentFrame::kFrameSize];
     size_t length = 0;
     if (!CGEnrollmentFrame::encode(challenge, frame, sizeof(frame), length))
     {
+        Logger::warnf("ESPNOW", "ENROLL_RELAY_FAIL reason=FRAME_ENCODE_FAILED device=%s", challenge.deviceId);
         portENTER_CRITICAL(&pendingMux);
         CGMasterEnrollmentRelay::consumeSession(pendingEnrollments, kPendingEnrollmentCapacity, challenge.sessionId);
         portEXIT_CRITICAL(&pendingMux);
@@ -463,12 +478,16 @@ bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &chall
     memset(frame, 0, sizeof(frame));
     if (sent != ESP_OK)
     {
+        Logger::warnf("ESPNOW", "ENROLL_RELAY_FAIL reason=SEND_API_ERROR espErr=%d device=%s",
+                      int(sent), challenge.deviceId);
         portENTER_CRITICAL(&pendingMux);
         CGMasterEnrollmentRelay::consumeSession(pendingEnrollments, kPendingEnrollmentCapacity, challenge.sessionId);
         portEXIT_CRITICAL(&pendingMux);
         return false;
     }
-    Logger::infof("ESPNOW", "Enrollment challenge sent to discovered node=%s", challenge.deviceId);
+    Logger::infof("ESPNOW", "ENROLL_CHALLENGE_TX_QUEUED device=%s mac=%02X:%02X:%02X:%02X:%02X:%02X ttlMs=%lu",
+                  challenge.deviceId, peerMac[0], peerMac[1], peerMac[2], peerMac[3], peerMac[4], peerMac[5],
+                  static_cast<unsigned long>(ttlMs));
     return true;
 }
 bool masterEspNowPeekEnrollmentProof(CGEnrollmentFrame::Message &out)

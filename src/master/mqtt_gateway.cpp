@@ -13,7 +13,7 @@
 #include "cg/enrollment_frame.h"
 #include "cg/master_discovery.h"
 
-bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &challenge, uint32_t expiresAtUnix);
+bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &challenge, uint32_t ttlMs);
 #if defined(CG_DEMO_MQTT_INSECURE) && CG_DEMO_MQTT_INSECURE
 static WiFiClient mqttPlainClient;
 static PubSubClient mqttClient(mqttPlainClient);
@@ -105,6 +105,37 @@ static bool buildEnrollmentCommandTopic(char *out, size_t capacity)
     int n = snprintf(out, capacity, "cg/v1/%s/%s/masters/%s/enrollment/command", Config::MQTT_SITE_ID, Config::MQTT_FLOOR_ID, Config::MASTER_DEVICE_ID);
     return n > 0 && static_cast<size_t>(n) < capacity;
 }
+
+static int64_t daysFromCivil(int year, unsigned month, unsigned day)
+{
+    year -= month <= 2;
+    const int era = (year >= 0 ? year : year - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(year - era * 400);
+    const unsigned adjustedMonth = month > 2 ? month - 3 : month + 9;
+    const unsigned doy = (153 * adjustedMonth + 2) / 5 + day - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+static bool parseIssuedAtUnixMs(const char *text, uint64_t &outMs)
+{
+    if (!text || strlen(text) < 20)
+        return false;
+    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    if (sscanf(text, "%4d-%2d-%2dT%2d:%2d:%2d",
+               &year, &month, &day, &hour, &minute, &second) != 6)
+        return false;
+    if (year < 2024 || month < 1 || month > 12 || day < 1 || day > 31 ||
+        hour > 23 || minute > 59 || second > 59)
+        return false;
+    const int64_t days = daysFromCivil(year, static_cast<unsigned>(month), static_cast<unsigned>(day));
+    const int64_t seconds = days * 86400LL + hour * 3600LL + minute * 60LL + second;
+    if (seconds <= 0)
+        return false;
+    outMs = static_cast<uint64_t>(seconds) * 1000ULL;
+    return true;
+}
+
 static bool handleEnrollmentChallenge(const char *topic, JsonDocument &doc)
 {
     char expectedTopic[256];
@@ -125,13 +156,22 @@ static bool handleEnrollmentChallenge(const char *topic, JsonDocument &doc)
         !issuedAt || strlen(issuedAt) < 20 ||
         strcmp(masterId, Config::MASTER_DEVICE_ID) != 0 || !validDeviceIdText(deviceId) ||
         !sessionId || strlen(sessionId) != 36 || sessionId[8] != '-' || sessionId[13] != '-' || sessionId[18] != '-' || sessionId[23] != '-' || !protocol ||
-        strcmp(protocol, CGEnrollmentCrypto::kProtocolVersion) != 0 || keyVersion == 0 ||
-        expiryMs <= static_cast<uint64_t>(time(nullptr)) * 1000ULL ||
-        expiryMs > static_cast<uint64_t>(time(nullptr) + 600) * 1000ULL)
+        strcmp(protocol, CGEnrollmentCrypto::kProtocolVersion) != 0 || keyVersion == 0)
     {
         Logger::warn("MQTT", "Invalid or expired enrollment challenge rejected");
         return true;
     }
+    // Backend owns absolute expiry. The isolated demo Master may have no internet
+    // time, so validate the backend-issued lifetime and enforce it with millis().
+    uint64_t issuedAtMs = 0;
+    if (!parseIssuedAtUnixMs(issuedAt, issuedAtMs) || expiryMs <= issuedAtMs ||
+        expiryMs - issuedAtMs > 600000ULL)
+    {
+        Logger::warn("MQTT", "Enrollment challenge has an invalid issuedAt/expiry window");
+        return true;
+    }
+    const uint32_t ttlMs = static_cast<uint32_t>(expiryMs - issuedAtMs);
+
     CGEnrollmentFrame::Message challenge{};
     challenge.type = CGEnrollmentFrame::kChallenge;
     challenge.keyVersion = keyVersion;
@@ -144,8 +184,7 @@ static bool handleEnrollmentChallenge(const char *topic, JsonDocument &doc)
         Logger::warn("MQTT", "Enrollment challenge encoding rejected");
         return true;
     }
-    const uint32_t expiryUnix = static_cast<uint32_t>(expiryMs / 1000ULL);
-    if (!masterEspNowSendEnrollmentChallenge(challenge, expiryUnix))
+    if (!masterEspNowSendEnrollmentChallenge(challenge, ttlMs))
         Logger::warnf("MQTT", "Could not relay enrollment challenge to discovered node=%s", deviceId);
     return true;
 }
