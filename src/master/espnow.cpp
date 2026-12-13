@@ -566,8 +566,9 @@ bool masterEspNowSendEnrollmentChallenge(const CGEnrollmentFrame::Message &chall
         portEXIT_CRITICAL(&pendingMux);
         return false;
     }
-    Logger::infof("ESPNOW", "ENROLL_CHALLENGE_TX_QUEUED device=%s mac=%02X:%02X:%02X:%02X:%02X:%02X ttlMs=%lu",
-                  challenge.deviceId, peerMac[0], peerMac[1], peerMac[2], peerMac[3], peerMac[4], peerMac[5],
+    Logger::infof("ESPNOW", "ENROLL_CHALLENGE_TX_QUEUED device=%s session=%s keyVersion=%lu protocol=%s mac=%02X:%02X:%02X:%02X:%02X:%02X ttlMs=%lu",
+                  challenge.deviceId, challenge.sessionId, static_cast<unsigned long>(challenge.keyVersion),
+                  challenge.protocolVersion, peerMac[0], peerMac[1], peerMac[2], peerMac[3], peerMac[4], peerMac[5],
                   static_cast<unsigned long>(ttlMs));
     return true;
 }

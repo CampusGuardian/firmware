@@ -44,8 +44,31 @@ int main() {
     assert(decoded.type==CGEnrollmentFrame::kChallenge);
     assert(std::strcmp(decoded.deviceId,challenge.deviceId)==0);
     assert(std::memcmp(decoded.challenge,challenge.challenge,32)==0);
+    // Validate node-side challenge matching and ensure failures are diagnosable.
+    const uint8_t testKey[32] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
+                                 17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32};
+    assert(CGEnrollmentFrame::encode(challenge,wire,sizeof(wire),written));
+    uint8_t proofWire[CGEnrollmentFrame::kFrameSize]; size_t proofLength=0;
+    CGNodeEnrollment::FailureReason failure=CGNodeEnrollment::kNoFailure;
+    assert(CGNodeEnrollment::makeProofResponse(wire,written,challenge.deviceId,challenge.masterId,
+        testKey,1,proofWire,sizeof(proofWire),proofLength,&failure));
+    assert(failure==CGNodeEnrollment::kNoFailure && proofLength==CGEnrollmentFrame::kFrameSize);
+    assert(CGEnrollmentFrame::decode(proofWire,proofLength,decoded));
+    assert(decoded.type==CGEnrollmentFrame::kProof);
+    assert(!CGNodeEnrollment::makeProofResponse(wire,written,challenge.deviceId,challenge.masterId,
+        testKey,2,proofWire,sizeof(proofWire),proofLength,&failure));
+    assert(failure==CGNodeEnrollment::kKeyVersionMismatch);
+    assert(!CGNodeEnrollment::makeProofResponse(wire,written,challenge.deviceId,"CG-MASTER-WRONG",
+        testKey,1,proofWire,sizeof(proofWire),proofLength,&failure));
+    assert(failure==CGNodeEnrollment::kMasterIdMismatch);
+    assert(!CGNodeEnrollment::makeProofResponse(wire,written,"CG-PEND-WRONG",challenge.masterId,
+        testKey,1,proofWire,sizeof(proofWire),proofLength,&failure));
+    assert(failure==CGNodeEnrollment::kDeviceIdMismatch);
     wire[0]='X';
     assert(!CGEnrollmentFrame::decode(wire,written,decoded));
+    assert(!CGNodeEnrollment::makeProofResponse(wire,written,challenge.deviceId,challenge.masterId,
+        testKey,1,proofWire,sizeof(proofWire),proofLength,&failure));
+    assert(failure==CGNodeEnrollment::kFrameDecodeFailed);
 
     uint8_t payload[CGEnrollmentCrypto::kPayloadCapacity]; size_t payloadLength=0;
     assert(CGEnrollmentCrypto::buildPayload(challenge.sessionId,challenge.deviceId,

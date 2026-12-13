@@ -86,10 +86,14 @@ namespace
                 return;
             uint8_t response[CGEnrollmentFrame::kFrameSize];
             size_t responseLength = 0;
+            CGNodeEnrollment::FailureReason enrollmentFailure = CGNodeEnrollment::kNoFailure;
             if (!CGNodeEnrollment::makeProofResponse(data, static_cast<size_t>(len), deviceId,
-                                                     deviceKey, deviceKeyVersion, response, sizeof(response), responseLength))
+                                                     Config::MASTER_DEVICE_ID, deviceKey, deviceKeyVersion,
+                                                     response, sizeof(response), responseLength, &enrollmentFailure))
             {
-                CGNodeLogger::println("[WARN]: Enrollment challenge rejected (identity/key/session mismatch)");
+                CGNodeLogger::printf("[WARN]: ENROLL_CHALLENGE_REJECTED reason=%s device=%s localKeyVersion=%lu\n",
+                                     CGNodeEnrollment::failureName(enrollmentFailure), deviceId,
+                                     static_cast<unsigned long>(deviceKeyVersion));
                 return;
             }
             const esp_err_t sent = esp_now_send(masterMac, response, responseLength);
